@@ -11,3 +11,5 @@ services:
         value: "22"
       - key: NODE_ENV
         value: production
+      - key: GOOGLE_CLIENT_ID
+        sync: false

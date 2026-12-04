@@ -18,12 +18,27 @@ fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 
 /* ------------------------------------------------------------------ storage */
 
-const emptyDb = { users: {}, tokens: {}, conversations: {}, messages: [], reports: [] };
+const emptyDb = {
+  users: {},
+  tokens: {},
+  conversations: {},
+  messages: [],
+  reports: [],
+  friendships: [],
+  friendRequests: [],
+  googleAccounts: {},
+};
 let db = { ...emptyDb };
 try {
   if (fs.existsSync(DB_FILE)) db = { ...emptyDb, ...JSON.parse(fs.readFileSync(DB_FILE, 'utf8')) };
 } catch {
   db = { ...emptyDb };
+}
+for (const key of ['users', 'tokens', 'conversations', 'googleAccounts']) {
+  if (!db[key] || typeof db[key] !== 'object') db[key] = {};
+}
+for (const key of ['messages', 'reports', 'friendships', 'friendRequests']) {
+  if (!Array.isArray(db[key])) db[key] = [];
 }
 
 let saveTimer = null;
@@ -45,6 +60,9 @@ function publicUser(u) {
     age: u.age,
     hue: u.hue,
     joinedAt: u.createdAt,
+    google: u.google
+      ? { email: u.google.email || '', name: u.google.name || '', picture: u.google.picture || '' }
+      : null,
   };
 }
 
@@ -62,6 +80,46 @@ function ageFromBirthdate(value) {
   if (m < 0 || (m === 0 && now.getUTCDate() < d.getUTCDate())) age--;
   if (age < 0 || age > 120) return null;
   return age;
+}
+
+const GOOGLE_CLIENT_ID = String(process.env.GOOGLE_CLIENT_ID || '').trim();
+
+async function verifyGoogleCredential(credential) {
+  if (!GOOGLE_CLIENT_ID) return { error: 'Google sign-in is not set up on this server yet.' };
+  if (!credential || typeof credential !== 'string') return { error: 'Google did not return a sign-in token.' };
+  try {
+    const res = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(credential)}`);
+    if (!res.ok) return { error: 'Google could not verify that account.' };
+    const info = await res.json();
+    if (info.aud !== GOOGLE_CLIENT_ID) return { error: 'Google sign-in is misconfigured.' };
+    if (info.exp && Number(info.exp) * 1000 < Date.now()) return { error: 'That Google sign-in expired — please try again.' };
+    if (!info.sub) return { error: 'Google did not return an account id.' };
+    return {
+      profile: {
+        sub: String(info.sub),
+        email: String(info.email || ''),
+        name: String(info.name || ''),
+        given: String(info.given_name || ''),
+        picture: String(info.picture || ''),
+      },
+    };
+  } catch {
+    return { error: 'Could not reach Google to verify the sign-in.' };
+  }
+}
+
+function googleNickname(profile, preferred) {
+  const nick = String(preferred || '').trim().replace(/\s+/g, ' ');
+  if (nick.length >= 2 && nick.length <= 24) return nick;
+  const base = String(profile.given || profile.name || 'Guest').trim().split(/\s+/)[0] || 'Guest';
+  return base.slice(0, 24);
+}
+
+function newSessionFor(user) {
+  const token = crypto.randomBytes(24).toString('hex');
+  db.tokens[token] = user.id;
+  persist();
+  return token;
 }
 
 const REPORT_REASONS = new Set([
@@ -121,12 +179,71 @@ app.post('/api/session', (req, res) => {
     hue: crypto.randomInt(0, 360),
     createdAt: Date.now(),
   };
-  const token = crypto.randomBytes(24).toString('hex');
   db.users[user.id] = user;
-  db.tokens[token] = user.id;
-  persist();
+  const token = newSessionFor(user);
 
   res.json({ token, user: publicUser(user) });
+});
+
+app.post('/api/session/google', async (req, res) => {
+  const check = await verifyGoogleCredential(req.body?.credential);
+  if (check.error) return res.status(400).json({ error: check.error });
+  const { profile } = check;
+
+  const age = ageFromBirthdate(req.body?.birthdate);
+  if (age === null) return res.status(400).json({ error: 'Enter your birthday before continuing with Google.' });
+  if (age < 18) {
+    return res.status(403).json({
+      error: 'Next To Meet is for adults 18 and over.',
+      blocked: true,
+    });
+  }
+
+  let user = db.users[db.googleAccounts[profile.sub]];
+  if (!user) {
+    user = {
+      id: id('u_'),
+      nickname: googleNickname(profile, req.body?.nickname),
+      about: '',
+      age,
+      hue: crypto.randomInt(0, 360),
+      createdAt: Date.now(),
+      google: profile,
+    };
+    db.users[user.id] = user;
+    db.googleAccounts[profile.sub] = user.id;
+  } else {
+    user.google = profile;
+    user.age = age;
+  }
+  persist();
+
+  res.json({ token: newSessionFor(user), user: publicUser(user) });
+});
+
+app.post('/api/account/google', async (req, res) => {
+  const user = userFromRequest(req);
+  if (!user) return res.status(401).json({ error: 'Not signed in.' });
+  const check = await verifyGoogleCredential(req.body?.credential);
+  if (check.error) return res.status(400).json({ error: check.error });
+  const { profile } = check;
+  const linked = db.googleAccounts[profile.sub];
+  if (linked && linked !== user.id) {
+    return res.status(409).json({ error: 'That Google account is already connected to another profile.' });
+  }
+  db.googleAccounts[profile.sub] = user.id;
+  user.google = profile;
+  persist();
+  res.json({ user: publicUser(user) });
+});
+
+app.delete('/api/account/google', (req, res) => {
+  const user = userFromRequest(req);
+  if (!user) return res.status(401).json({ error: 'Not signed in.' });
+  if (user.google?.sub) delete db.googleAccounts[user.google.sub];
+  delete user.google;
+  persist();
+  res.json({ user: publicUser(user) });
 });
 
 app.patch('/api/profile', (req, res) => {
@@ -172,6 +289,8 @@ app.post('/api/upload', express.raw({ type: () => true, limit: '30mb' }), (req, 
   res.json({ url: `/uploads/${name}`, mime, size: body.length });
 });
 
+app.get('/api/config', (_req, res) => res.json({ googleClientId: GOOGLE_CLIENT_ID }));
+
 app.get('/api/health', (_req, res) => res.json({ ok: true, users: Object.keys(db.users).length }));
 
 /* ------------------------------------------------------------------ realtime */
@@ -215,6 +334,24 @@ function conversationsFor(userId) {
     .sort((a, b) => b.updatedAt - a.updatedAt)
     .map((c) => serializeConversation(c, userId))
     .filter((c) => c.partner);
+}
+
+function friendIdsFor(userId) {
+  return db.friendships
+    .filter((f) => f.members.includes(userId))
+    .map((f) => f.members.find((m) => m !== userId))
+    .filter(Boolean);
+}
+
+function friendStateFor(userId) {
+  const friendRequests = db.friendRequests
+    .filter((r) => r.to === userId && r.status === 'pending')
+    .map((r) => ({ id: r.id, at: r.at, from: publicUser(db.users[r.from]) }))
+    .filter((r) => r.from);
+  const friendSent = db.friendRequests
+    .filter((r) => r.from === userId && r.status === 'pending')
+    .map((r) => r.to);
+  return { friends: friendIdsFor(userId), friendRequests, friendSent };
 }
 
 function removeFromQueue(userId) {
@@ -321,6 +458,7 @@ io.on('connection', (socket) => {
   socket.emit('session:ready', {
     user: publicUser(user),
     conversations: conversationsFor(userId),
+    ...friendStateFor(userId),
   });
   socket.broadcast.emit('presence', { userId, online: true });
 
@@ -456,6 +594,59 @@ io.on('connection', (socket) => {
     if (!conv || !conv.members.includes(userId)) return;
     const otherId = conv.members.find((m) => m !== userId);
     io.to('u:' + otherId).emit('dm:typing', { conversationId, userId });
+  });
+
+  /* --------------------------------------------------------------- friends */
+
+  socket.on('friend:request', ({ targetId } = {}, cb) => {
+    const target = db.users[targetId];
+    if (!target || targetId === userId) return ack(cb, { error: 'That account is not available.' });
+    if (friendIdsFor(userId).includes(targetId)) {
+      return ack(cb, { error: `You are already friends with ${target.nickname}.` });
+    }
+    const existing = db.friendRequests.find(
+      (r) => r.status === 'pending' && (
+        (r.from === userId && r.to === targetId) || (r.from === targetId && r.to === userId)
+      )
+    );
+    if (existing) {
+      return ack(cb, {
+        error: existing.from === userId
+          ? 'Request already sent.'
+          : `${target.nickname} already sent you a request — open your requests.`,
+      });
+    }
+    const request = { id: id('fr_'), from: userId, to: targetId, status: 'pending', at: Date.now() };
+    db.friendRequests.push(request);
+    if (db.friendRequests.length > 4000) db.friendRequests = db.friendRequests.slice(-3000);
+    persist();
+    io.to('u:' + targetId).emit('friend:incoming', {
+      request: { id: request.id, at: request.at, from: publicUser(user) },
+    });
+    ack(cb, { ok: true, requestId: request.id });
+  });
+
+  socket.on('friend:respond', ({ requestId, accept } = {}, cb) => {
+    const request = db.friendRequests.find((r) => r.id === requestId);
+    if (!request || request.to !== userId || request.status !== 'pending') {
+      return ack(cb, { error: 'That request is no longer available.' });
+    }
+    request.status = accept ? 'accepted' : 'declined';
+    request.respondedAt = Date.now();
+    if (accept && !friendIdsFor(request.from).includes(request.to)) {
+      db.friendships.push({ id: id('f_'), members: [request.from, request.to], createdAt: Date.now() });
+    }
+    persist();
+    for (const uid of [request.from, request.to]) {
+      io.to('u:' + uid).emit('friend:resolved', {
+        requestId: request.id,
+        status: request.status,
+        from: request.from,
+        to: request.to,
+        partner: publicUser(db.users[uid === request.from ? request.to : request.from]),
+      });
+    }
+    ack(cb, { ok: true });
   });
 
   /* ------------------------------------------------------------------ call */

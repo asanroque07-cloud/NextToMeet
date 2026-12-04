@@ -46,6 +46,12 @@ const state = {
   callLink: null,
   callStream: null,
   callMuted: false,
+  callCamOn: true,
+  callVideoLive: false,
+  friends: new Set(),
+  friendRequests: [],
+  friendSent: new Set(),
+  config: { googleClientId: '' },
   pendingCallSignals: [],
   ringTimer: null,
   callTicker: null,
@@ -495,6 +501,7 @@ function paintThreadHeader() {
   const status = $('#threadStatus');
   status.textContent = conv.online ? 'Online' : 'Offline';
   status.classList.toggle('online', Boolean(conv.online));
+  paintFriendButton();
 }
 
 function openConversation(convId) {
@@ -597,12 +604,25 @@ function renderCall() {
   const layer = $('#callLayer');
   if (!call) {
     layer.hidden = true;
-    const audio = $('#callAudio');
-    audio.srcObject = null;
+    $('#callAudio').srcObject = null;
+    $('#callVideo').srcObject = null;
+    $('#callLocalVideo').srcObject = null;
+    $('#callMedia').hidden = true;
+    $('#callCard').classList.remove('is-video');
+    $('#callAvatar').hidden = false;
     clearCallTimers();
     return;
   }
   layer.hidden = false;
+  const showVideo = Boolean(call.video && call.state === 'active' && state.callVideoLive);
+  $('#callMedia').hidden = !showVideo;
+  $('#callAvatar').hidden = showVideo;
+  $('#callCard').classList.toggle('is-video', showVideo);
+  if (showVideo && state.callStream && $('#callLocalVideo').srcObject !== state.callStream) {
+    $('#callLocalVideo').srcObject = state.callStream;
+    $('#callLocalVideo').play().catch(() => {});
+  }
+  if (!showVideo) $('#callLocalVideo').srcObject = null;
   paintAvatar($('#callAvatar'), call.partner);
   $('#callName').textContent = call.partner.nickname;
   $('#callAvatar').classList.toggle('connected', call.state === 'active');
@@ -619,11 +639,14 @@ function renderCall() {
   const actions = [];
   if (call.state === 'incoming') {
     actions.push(`<button class="btn danger" data-action="decline">${icons.phoneOff} Decline</button>`);
-    actions.push(`<button class="btn primary" data-action="accept">${icons.phone} Accept</button>`);
+    actions.push(`<button class="btn primary" data-action="accept">${call.video ? icons.cam : icons.phone} Accept</button>`);
   } else if (call.state === 'ringing') {
     actions.push(`<button class="btn danger" data-action="cancel">${icons.phoneOff} Cancel</button>`);
   } else {
     actions.push(`<button class="btn dark" data-action="mute">${state.callMuted ? icons.micOff : icons.mic} ${state.callMuted ? 'Unmute' : 'Mute'}</button>`);
+    if (call.video) {
+      actions.push(`<button class="btn dark" data-action="cam">${state.callCamOn ? icons.cam : icons.camOff} ${state.callCamOn ? 'Camera off' : 'Camera on'}</button>`);
+    }
     actions.push(`<button class="btn danger" data-action="end">${icons.phoneOff} End</button>`);
   }
   $('#callActions').innerHTML = actions.join('');
@@ -637,6 +660,14 @@ function createCallLink(offerer) {
     initiator: offerer,
     onSignal: (data) => state.socket.emit('rtc:signal', { callId, data }),
     onStream: (stream) => {
+      if (state.call?.video && stream.getVideoTracks().length) {
+        state.callVideoLive = true;
+        const video = $('#callVideo');
+        video.srcObject = stream;
+        video.play().catch(() => {});
+        renderCall();
+        return;
+      }
       const audio = $('#callAudio');
       audio.srcObject = stream;
       audio.play().catch(() => {});
@@ -654,16 +685,18 @@ function createCallLink(offerer) {
   return link;
 }
 
-async function startCall(partner) {
+async function startCall(partner, video = false) {
   if (!partner) return;
-  state.socket.emit('call:invite', { toUserId: partner.id, video: false }, (res) => {
+  state.socket.emit('call:invite', { toUserId: partner.id, video: Boolean(video) }, (res) => {
     if (res?.error) return toast(res.error, 'bad');
     state.call = {
       id: res.callId,
       partner,
       state: 'ringing',
+      video: Boolean(video),
       conversationId: state.activeConv?.id || null,
     };
+    state.callVideoLive = false;
     renderCall();
     clearTimeout(state.ringTimer);
     state.ringTimer = setTimeout(() => {
@@ -680,8 +713,9 @@ async function acceptCall() {
   if (!call) return;
   call.state = 'connecting';
   renderCall();
-  state.callStream = await getMedia({ video: false, audio: true });
+  state.callStream = await getMedia({ video: Boolean(call.video), audio: true });
   state.callMuted = false;
+  state.callCamOn = Boolean(state.callStream?.getVideoTracks().length);
   createCallLink(false);
   state.socket.emit('call:accept', { callId: call.id }, (res) => {
     if (res?.error) {
@@ -695,10 +729,11 @@ function logCall(call) {
   if (!call.conversationId) return;
   const seconds = call.connectedAt ? (Date.now() - call.connectedAt) / 1000 : 0;
   if (seconds < 1) return;
+  const label = call.video ? 'Video call' : 'Voice call';
   state.socket.emit('dm:send', {
     conversationId: call.conversationId,
     kind: 'call',
-    text: `Voice call · ${formatDuration(Date.now() - call.connectedAt)}`,
+    text: `${label} · ${formatDuration(Date.now() - call.connectedAt)}`,
   });
 }
 
@@ -725,8 +760,194 @@ function cleanupCall() {
   }
   state.pendingCallSignals = [];
   state.callMuted = false;
+  state.callCamOn = true;
+  state.callVideoLive = false;
   state.call = null;
   renderCall();
+}
+
+/* ---------------------------------------------------------------- friends */
+
+function renderFriendBadge() {
+  const count = state.friendRequests.length;
+  const el = $('#friendReqCount');
+  if (el) {
+    el.hidden = count === 0;
+    el.textContent = count > 9 ? '9+' : String(count);
+  }
+  paintFriendButton();
+  renderFriendRequestList();
+}
+
+function renderFriendRequestList() {
+  const box = $('#friendRequestList');
+  if (!box) return;
+  if (!state.friendRequests.length) {
+    box.innerHTML = '<p class="empty">No friend requests right now.</p>';
+    return;
+  }
+  box.innerHTML = state.friendRequests
+    .map((r) => `<div class="friend-row">
+      ${avatarHTML(r.from)}
+      <div class="friend-meta"><strong>${esc(r.from.nickname)}</strong><span>${r.from.age} · ${shortTime(r.at)}</span></div>
+      <div class="friend-actions">
+        <button class="btn primary sm" type="button" data-accept="${r.id}">Accept</button>
+        <button class="btn ghost sm" type="button" data-decline="${r.id}">Decline</button>
+      </div>
+    </div>`)
+    .join('');
+}
+
+function paintFriendButton() {
+  const btn = $('#friendBtn');
+  const partner = state.activeConv?.partner;
+  if (!btn || !partner) return;
+  const isFriend = state.friends.has(partner.id);
+  const incoming = state.friendRequests.some((r) => r.from?.id === partner.id);
+  const sent = state.friendSent.has(partner.id);
+  btn.innerHTML = isFriend ? icons.userCheck : icons.userPlus;
+  btn.classList.toggle('added', isFriend);
+  btn.disabled = isFriend;
+  btn.title = isFriend ? 'Friends' : incoming ? 'They sent you a friend request' : sent ? 'Friend request sent' : 'Send friend request';
+  btn.setAttribute('aria-label', btn.title);
+}
+
+function openFriends() {
+  renderFriendRequestList();
+  $('#friendsModal').hidden = false;
+}
+
+function closeFriends() {
+  $('#friendsModal').hidden = true;
+}
+
+/* ----------------------------------------------------------------- google */
+
+function loadScript(src) {
+  return new Promise((resolve, reject) => {
+    if (document.querySelector(`script[src="${src}"]`)) return resolve();
+    const el = document.createElement('script');
+    el.src = src;
+    el.async = true;
+    el.onload = () => resolve();
+    el.onerror = () => reject(new Error('Could not load Google sign-in.'));
+    document.head.appendChild(el);
+  });
+}
+
+function googleButtonOptions() {
+  return {
+    theme: document.documentElement.dataset.theme === 'light' ? 'outline' : 'filled_black',
+    size: 'large',
+    text: 'continue_with',
+    shape: 'pill',
+    width: 280,
+  };
+}
+
+function mountGoogleButtons() {
+  const clientId = state.config.googleClientId;
+  if (!clientId || !window.google?.accounts?.id) return;
+  window.google.accounts.id.initialize({
+    client_id: clientId,
+    callback: (response) => googleCredential(response, $('#gate').hidden ? 'profile' : 'gate'),
+  });
+  const gate = $('#googleGate');
+  if (gate && !gate.childElementCount) {
+    gate.hidden = false;
+    window.google.accounts.id.renderButton(gate, googleButtonOptions());
+  }
+  mountProfileGoogle();
+}
+
+function mountProfileGoogle() {
+  const clientId = state.config.googleClientId;
+  const slot = $('#googleProfile');
+  if (!clientId || !window.google?.accounts?.id || !slot || slot.childElementCount) return;
+  window.google.accounts.id.renderButton(slot, googleButtonOptions());
+}
+
+function renderAccounts() {
+  const body = $('#accountsBody');
+  if (!body) return;
+  const g = state.user?.google;
+  if (g) {
+    body.innerHTML = `
+      <div class="account-row">
+        <span class="account-badge">G</span>
+        <div class="account-meta"><strong>Google</strong><span>${esc(g.email || g.name || 'Connected')}</span></div>
+        <span class="pill">Connected</span>
+      </div>
+      <p class="fine">Use Continue with Google on the welcome screen next time.</p>
+      <button class="btn ghost" type="button" id="googleDisconnect">Disconnect Google</button>`;
+    $('#googleDisconnect').addEventListener('click', disconnectGoogle);
+    return;
+  }
+  body.innerHTML = `
+    <p class="hint">Connect Google to sign in with one tap next time.</p>
+    <div class="google-slot" id="googleProfile"></div>
+    ${state.config.googleClientId ? '' : '<p class="fine">Add GOOGLE_CLIENT_ID to the server environment to enable Google sign-in.</p>'}`;
+  mountProfileGoogle();
+}
+
+async function googleCredential(response, mode) {
+  const credential = response?.credential;
+  if (!credential) return toast('Google sign-in was cancelled.', 'bad');
+
+  if (mode === 'gate') {
+    const nickname = $('#nickname').value.trim();
+    const birthdate = $('#dob').value;
+    if (!birthdate) return gateError('Add your birthday to continue.');
+    if (!$('#agree').checked) return gateError('Please agree to the community rules to continue.');
+    try {
+      const res = await fetch('/api/session/google', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ credential, birthdate, nickname }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) return gateError(data.error || 'Google sign-in failed.');
+      state.token = data.token;
+      state.user = data.user;
+      sessionStorage.setItem(TOKEN_KEY, data.token);
+      connect();
+    } catch {
+      gateError('Network error — please try again.');
+    }
+    return;
+  }
+
+  try {
+    const res = await fetch('/api/account/google', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` },
+      body: JSON.stringify({ credential }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) return toast(data.error || 'Could not connect Google.', 'bad');
+    state.user = { ...state.user, ...data.user };
+    renderProfile();
+    renderMeChip();
+    toast('Google account connected.');
+  } catch {
+    toast('Network error — try again.', 'bad');
+  }
+}
+
+async function disconnectGoogle() {
+  try {
+    const res = await fetch('/api/account/google', {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${state.token}` },
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) return toast(data.error || 'Could not disconnect Google.', 'bad');
+    state.user = { ...state.user, ...data.user };
+    renderProfile();
+    toast('Google disconnected.');
+  } catch {
+    toast('Network error — try again.', 'bad');
+  }
 }
 
 /* ----------------------------------------------------------------- report */
@@ -798,6 +1019,7 @@ function renderProfile() {
   $('#editNickname').value = user.nickname;
   $('#editAbout').value = user.about || '';
   $('#profileErr').textContent = '';
+  renderAccounts();
 }
 
 function renderMeChip() {
@@ -843,8 +1065,12 @@ function connect() {
   socket.on('session:ready', (payload) => {
     state.user = payload.user;
     state.conversations = payload.conversations || [];
+    state.friends = new Set(payload.friends || []);
+    state.friendRequests = payload.friendRequests || [];
+    state.friendSent = new Set(payload.friendSent || []);
     sortConversations();
     enterApp();
+    renderFriendBadge();
   });
 
   socket.on('session:invalid', () => signOut());
@@ -939,8 +1165,31 @@ function connect() {
       socket.emit('call:decline', { callId });
       return;
     }
-    state.call = { id: callId, partner: from, state: 'incoming', video, conversationId: state.activeConv?.id || null };
+    state.callVideoLive = false;
+    state.call = { id: callId, partner: from, state: 'incoming', video: Boolean(video), conversationId: state.activeConv?.id || null };
     renderCall();
+  });
+
+  socket.on('friend:incoming', ({ request }) => {
+    if (!request?.from) return;
+    if (!state.friendRequests.some((r) => r.id === request.id)) state.friendRequests.push(request);
+    renderFriendBadge();
+    toast(`${request.from.nickname} sent you a friend request.`);
+  });
+
+  socket.on('friend:resolved', ({ requestId, status, from, partner }) => {
+    state.friendRequests = state.friendRequests.filter((r) => r.id !== requestId);
+    if (partner?.id) state.friendSent.delete(partner.id);
+    if (status === 'accepted' && partner?.id) state.friends.add(partner.id);
+    renderFriendBadge();
+    if (partner && from === state.user.id) {
+      toast(
+        status === 'accepted' ? `${partner.nickname} accepted your friend request.` : `${partner.nickname} declined your friend request.`,
+        status === 'accepted' ? '' : 'bad'
+      );
+    } else if (status === 'accepted' && partner) {
+      toast(`You are now friends with ${partner.nickname}.`);
+    }
   });
 
   socket.on('call:accepted', async ({ callId, offerer, partner }) => {
@@ -956,7 +1205,7 @@ function connect() {
     }, 1000);
 
     if (offerer === state.user.id) {
-      if (!state.callStream) state.callStream = await getMedia({ video: false, audio: true });
+      if (!state.callStream) state.callStream = await getMedia({ video: Boolean(state.call.video), audio: true });
       createCallLink(true);
       await state.callLink?.start();
     } else if (!state.callLink) {
@@ -994,6 +1243,8 @@ function wireUI() {
   $('#addBtn').innerHTML = icons.userPlus;
   $('#reportBtn').innerHTML = icons.flag;
   $('#callBtn').innerHTML = icons.phone;
+  $('#videoCallBtn').innerHTML = icons.cam;
+  $('#friendBtn').innerHTML = icons.userPlus;
   $('#threadReport').innerHTML = icons.flag;
   $('#attachImage').innerHTML = icons.image;
   $('#attachVideo').innerHTML = icons.video;
@@ -1049,7 +1300,43 @@ function wireUI() {
   $('#callBtn').addEventListener('click', () => {
     if (!state.activeConv) return;
     if (state.call) return toast('You are already on a call.', 'bad');
-    startCall(state.activeConv.partner);
+    startCall(state.activeConv.partner, false);
+  });
+
+  $('#videoCallBtn').addEventListener('click', () => {
+    if (!state.activeConv) return;
+    if (state.call) return toast('You are already on a call.', 'bad');
+    startCall(state.activeConv.partner, true);
+  });
+
+  $('#friendBtn').addEventListener('click', () => {
+    const partner = state.activeConv?.partner;
+    if (!partner) return;
+    const incoming = state.friendRequests.find((r) => r.from?.id === partner.id);
+    if (incoming) return openFriends();
+    if (state.friends.has(partner.id)) return toast(`You are already friends with ${partner.nickname}.`);
+    if (state.friendSent.has(partner.id)) return toast('Friend request already sent.');
+    state.socket.emit('friend:request', { targetId: partner.id }, (res) => {
+      if (res?.error) return toast(res.error, 'bad');
+      state.friendSent.add(partner.id);
+      paintFriendButton();
+      toast(`Friend request sent to ${partner.nickname}.`);
+    });
+  });
+
+  $('#friendReqBtn').addEventListener('click', openFriends);
+  $('#friendsClose').addEventListener('click', closeFriends);
+  $('#friendsModal').addEventListener('click', (e) => {
+    if (e.target === $('#friendsModal')) closeFriends();
+  });
+  $('#friendRequestList').addEventListener('click', (e) => {
+    const accept = e.target.closest('[data-accept]');
+    const decline = e.target.closest('[data-decline]');
+    const requestId = accept?.dataset.accept || decline?.dataset.decline;
+    if (!requestId) return;
+    state.socket.emit('friend:respond', { requestId, accept: Boolean(accept) }, (res) => {
+      if (res?.error) toast(res.error, 'bad');
+    });
   });
 
   $('#callActions').addEventListener('click', (e) => {
@@ -1062,6 +1349,12 @@ function wireUI() {
       state.callMuted = !state.callMuted;
       if (state.callStream) {
         for (const track of state.callStream.getAudioTracks()) track.enabled = !state.callMuted;
+      }
+      renderCall();
+    } else if (action === 'cam') {
+      state.callCamOn = !state.callCamOn;
+      if (state.callStream) {
+        for (const track of state.callStream.getVideoTracks()) track.enabled = state.callCamOn;
       }
       renderCall();
     }
@@ -1171,6 +1464,19 @@ function wireUI() {
 }
 
 wireUI();
+
+(async function initConfig() {
+  try {
+    const res = await fetch('/api/config');
+    const data = await res.json().catch(() => ({}));
+    state.config.googleClientId = String(data.googleClientId || '');
+  } catch { /* offline */ }
+  if (!state.config.googleClientId) return;
+  try {
+    await loadScript('https://accounts.google.com/gsi/client');
+    mountGoogleButtons();
+  } catch { /* Google blocked */ }
+})();
 
 if (state.token) {
   connect();

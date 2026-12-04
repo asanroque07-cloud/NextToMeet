@@ -432,6 +432,48 @@ input, select, textarea { font: inherit; color: inherit; }
 }
 .conv-head { padding: 1.1rem 1.15rem 0.85rem; border-bottom: 1px solid var(--line); }
 .conv-head h2 { font-size: 1.05rem; }
+.conv-head-row { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
+.req-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  border: 1px solid var(--line-strong);
+  background: transparent;
+  color: var(--text);
+  border-radius: 999px;
+  padding: 0.3rem 0.6rem;
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+.req-btn:hover { background: rgba(255, 214, 226, 0.08); }
+.req-count {
+  min-width: 18px;
+  height: 18px;
+  padding: 0 0.3rem;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 0.66rem;
+  display: grid;
+  place-items: center;
+}
+.req-count[hidden] { display: none; }
+.friend-list { display: grid; gap: 0.5rem; max-height: 46vh; overflow-y: auto; }
+.friend-list .empty { color: var(--muted); font-size: 0.82rem; padding: 0.4rem 0; }
+.friend-row {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  padding: 0.55rem;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--panel-2);
+}
+.friend-meta { display: grid; min-width: 0; }
+.friend-meta strong { font-size: 0.9rem; }
+.friend-meta span { color: var(--muted); font-size: 0.75rem; }
+.friend-actions { margin-left: auto; display: flex; gap: 0.35rem; }
+.btn.sm { padding: 0.4rem 0.7rem; font-size: 0.78rem; }
 .conv-head .hint { font-size: 0.76rem; margin-top: 0.15rem; }
 .conv-items { overflow-y: auto; padding: 0.5rem; display: grid; gap: 0.15rem; align-content: start; }
 .conv-items .empty { color: var(--muted); font-size: 0.82rem; padding: 1rem 0.85rem; }
@@ -614,6 +656,42 @@ input, select, textarea { font: inherit; color: inherit; }
   align-content: start;
 }
 .profile-card:nth-child(3) { grid-column: 1 / -1; }
+.profile-card.accounts { grid-column: 1 / -1; }
+.account-row {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  padding: 0.7rem 0.8rem;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--panel-2);
+}
+.account-badge {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: #fff;
+  color: #4285f4;
+  font-weight: 800;
+  border: 1px solid var(--line);
+}
+.account-meta { display: grid; min-width: 0; }
+.account-meta strong { font-size: 0.9rem; }
+.account-meta span { color: var(--muted); font-size: 0.78rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.account-row .pill { margin-left: auto; }
+.google-slot { display: grid; justify-items: start; }
+.or {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  color: var(--muted);
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+.or::before, .or::after { content: ''; height: 1px; background: var(--line); flex: 1; }
 .profile-top { display: flex; align-items: center; gap: 1.1rem; }
 .profile-top h1 { font-size: 1.5rem; }
 .row { display: flex; align-items: center; gap: 0.5rem; }
@@ -655,6 +733,22 @@ input, select, textarea { font: inherit; color: inherit; }
   text-align: center;
   box-shadow: var(--shadow);
 }
+.call-card.is-video { width: min(460px, 100%); }
+.call-media { position: relative; width: 100%; border-radius: 18px; overflow: hidden; background: #05070a; margin-bottom: 0.9rem; }
+.call-media[hidden] { display: none; }
+.call-video { width: 100%; display: block; aspect-ratio: 4 / 3; max-height: 52vh; object-fit: cover; background: #05070a; }
+.call-local {
+  position: absolute;
+  right: 0.5rem;
+  bottom: 0.5rem;
+  width: 28%;
+  aspect-ratio: 3 / 4;
+  object-fit: cover;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.4);
+  background: #10141b;
+}
+.call-card.is-video .av { display: none; }
 .call-card .av { margin-bottom: 0.5rem; animation: breathe 2.4s ease-in-out infinite; }
 .call-card .av.connected { animation: none; }
 @keyframes breathe { 0%, 100% { box-shadow: 0 0 0 0 rgba(255, 92, 138, 0.45); } 50% { box-shadow: 0 0 0 16px rgba(255, 92, 138, 0); } }
