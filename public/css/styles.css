@@ -681,7 +681,6 @@ input, select, textarea { font: inherit; color: inherit; }
 .account-meta strong { font-size: 0.9rem; }
 .account-meta span { color: var(--muted); font-size: 0.78rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .account-row .pill { margin-left: auto; }
-.google-slot { display: grid; justify-items: start; }
 .or {
   display: flex;
   align-items: center;

@@ -26,7 +26,8 @@ const emptyDb = {
   reports: [],
   friendships: [],
   friendRequests: [],
-  googleAccounts: {},
+  emailAccounts: {},
+  emailLinks: {},
 };
 let db = { ...emptyDb };
 try {
@@ -34,7 +35,7 @@ try {
 } catch {
   db = { ...emptyDb };
 }
-for (const key of ['users', 'tokens', 'conversations', 'googleAccounts']) {
+for (const key of ['users', 'tokens', 'conversations', 'emailAccounts', 'emailLinks']) {
   if (!db[key] || typeof db[key] !== 'object') db[key] = {};
 }
 for (const key of ['messages', 'reports', 'friendships', 'friendRequests']) {
@@ -60,9 +61,7 @@ function publicUser(u) {
     age: u.age,
     hue: u.hue,
     joinedAt: u.createdAt,
-    google: u.google
-      ? { email: u.google.email || '', name: u.google.name || '', picture: u.google.picture || '' }
-      : null,
+    email: u.email || '',
   };
 }
 
@@ -82,37 +81,68 @@ function ageFromBirthdate(value) {
   return age;
 }
 
-const GOOGLE_CLIENT_ID = String(process.env.GOOGLE_CLIENT_ID || '').trim();
+const RESEND_API_KEY = String(process.env.RESEND_API_KEY || '').trim();
+const EMAIL_FROM = String(process.env.EMAIL_FROM || 'Next To Meet <onboarding@resend.dev>').trim();
+const LINK_TTL_MS = 30 * 60 * 1000;
+const emailHits = new Map();
 
-async function verifyGoogleCredential(credential) {
-  if (!GOOGLE_CLIENT_ID) return { error: 'Google sign-in is not set up on this server yet.' };
-  if (!credential || typeof credential !== 'string') return { error: 'Google did not return a sign-in token.' };
-  try {
-    const res = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(credential)}`);
-    if (!res.ok) return { error: 'Google could not verify that account.' };
-    const info = await res.json();
-    if (info.aud !== GOOGLE_CLIENT_ID) return { error: 'Google sign-in is misconfigured.' };
-    if (info.exp && Number(info.exp) * 1000 < Date.now()) return { error: 'That Google sign-in expired — please try again.' };
-    if (!info.sub) return { error: 'Google did not return an account id.' };
-    return {
-      profile: {
-        sub: String(info.sub),
-        email: String(info.email || ''),
-        name: String(info.name || ''),
-        given: String(info.given_name || ''),
-        picture: String(info.picture || ''),
-      },
-    };
-  } catch {
-    return { error: 'Could not reach Google to verify the sign-in.' };
-  }
+function emailConfigured() {
+  return Boolean(RESEND_API_KEY);
 }
 
-function googleNickname(profile, preferred) {
-  const nick = String(preferred || '').trim().replace(/\s+/g, ' ');
-  if (nick.length >= 2 && nick.length <= 24) return nick;
-  const base = String(profile.given || profile.name || 'Guest').trim().split(/\s+/)[0] || 'Guest';
-  return base.slice(0, 24);
+function normalizeEmail(value) {
+  const email = String(value || '').trim().toLowerCase();
+  if (email.length < 5 || email.length > 254) return null;
+  if (!/^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(email)) return null;
+  return email;
+}
+
+function emailRateLimited(email) {
+  const now = Date.now();
+  const hits = (emailHits.get(email) || []).filter((t) => now - t < 15 * 60 * 1000);
+  hits.push(now);
+  emailHits.set(email, hits);
+  return hits.length > 5;
+}
+
+async function sendConfirmationEmail({ to, link }) {
+  const subject = 'Confirm your Gmail for Next To Meet';
+  const text = [
+    'Confirm your Gmail for Next To Meet',
+    '',
+    'Open this link to confirm and stay signed in on this device:',
+    link,
+    '',
+    'The link expires in 30 minutes. If you did not ask for it, ignore this email.',
+  ].join('\n');
+  const html = `
+    <div style="font-family:system-ui,-apple-system,'Segoe UI',sans-serif;background:#160b12;padding:32px">
+      <div style="max-width:480px;margin:0 auto;background:#211320;border-radius:20px;padding:28px;color:#fdf2f5">
+        <h1 style="margin:0 0 12px;font-size:22px">Next<span style="color:#ff5c8a">To</span>Meet</h1>
+        <p style="margin:0 0 18px;color:#cba9b7;line-height:1.55">Confirm this Gmail to sign in, and this device will stay signed in.</p>
+        <a href="${link}" style="display:inline-block;background:linear-gradient(115deg,#ff5c8a,#ffa36b);color:#1a0a12;font-weight:700;text-decoration:none;padding:12px 22px;border-radius:999px">Confirm my Gmail</a>
+        <p style="margin:22px 0 0;color:#cba9b7;font-size:12px;line-height:1.6">This link expires in 30 minutes. If you did not ask for it, ignore this email.</p>
+      </div>
+    </div>`;
+  try {
+    const res = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${RESEND_API_KEY}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ from: EMAIL_FROM, to: [to], subject, html, text }),
+    });
+    if (!res.ok) {
+      const detail = await res.text().catch(() => '');
+      console.warn('Resend send failed', res.status, detail.slice(0, 300));
+      return false;
+    }
+    return true;
+  } catch (err) {
+    console.warn('Resend send error', err.message);
+    return false;
+  }
 }
 
 function newSessionFor(user) {
@@ -135,6 +165,7 @@ const REPORT_REASONS = new Set([
 /* -------------------------------------------------------------------- http */
 
 const app = express();
+app.set('trust proxy', 1);
 const server = http.createServer(app);
 const io = new Server(server, { maxHttpBufferSize: 1e6 });
 
@@ -185,63 +216,109 @@ app.post('/api/session', (req, res) => {
   res.json({ token, user: publicUser(user) });
 });
 
-app.post('/api/session/google', async (req, res) => {
-  const check = await verifyGoogleCredential(req.body?.credential);
-  if (check.error) return res.status(400).json({ error: check.error });
-  const { profile } = check;
-
-  const age = ageFromBirthdate(req.body?.birthdate);
-  if (age === null) return res.status(400).json({ error: 'Enter your birthday before continuing with Google.' });
-  if (age < 18) {
-    return res.status(403).json({
-      error: 'Next To Meet is for adults 18 and over.',
-      blocked: true,
-    });
+app.post('/api/email/start', async (req, res) => {
+  const signedIn = userFromRequest(req);
+  const email = normalizeEmail(req.body?.email);
+  if (!email) return res.status(400).json({ error: 'Enter a valid Gmail address.' });
+  if (!emailConfigured()) {
+    return res.status(503).json({ error: 'Email confirmation is not set up on this server yet.' });
+  }
+  if (emailRateLimited(email)) {
+    return res.status(429).json({ error: 'Too many confirmation emails — try again in 15 minutes.' });
   }
 
-  let user = db.users[db.googleAccounts[profile.sub]];
+  const record = {
+    email,
+    mode: signedIn ? 'link' : 'login',
+    createdAt: Date.now(),
+    expiresAt: Date.now() + LINK_TTL_MS,
+  };
+
+  if (signedIn) {
+    if (db.emailAccounts[email] && db.emailAccounts[email] !== signedIn.id) {
+      return res.status(409).json({ error: 'That Gmail is already connected to another profile.' });
+    }
+    record.userId = signedIn.id;
+  } else {
+    const nickname = String(req.body?.nickname || '').trim().replace(/\s+/g, ' ');
+    const age = ageFromBirthdate(req.body?.birthdate);
+    if (age === null) return res.status(400).json({ error: 'Add your birthday before confirming with Gmail.' });
+    if (age < 18) {
+      return res.status(403).json({
+        error: 'Next To Meet is for adults 18 and over.',
+        blocked: true,
+      });
+    }
+    if (nickname.length < 2 || nickname.length > 24) {
+      return res.status(400).json({ error: 'Pick a name with 2–24 characters before confirming.' });
+    }
+    record.nickname = nickname;
+    record.birthdate = req.body.birthdate;
+  }
+
+  const token = crypto.randomBytes(24).toString('hex');
+  for (const [key, value] of Object.entries(db.emailLinks)) {
+    if (!value || value.expiresAt < Date.now()) delete db.emailLinks[key];
+  }
+  db.emailLinks[token] = record;
+  persist();
+
+  const proto = req.get('x-forwarded-proto') || req.protocol;
+  const link = `${proto}://${req.get('host')}/?confirm=${token}`;
+  const sent = await sendConfirmationEmail({ to: email, link });
+  if (!sent) {
+    delete db.emailLinks[token];
+    persist();
+    return res.status(502).json({ error: 'The confirmation email could not be sent — try again.' });
+  }
+
+  res.json({ sent: true, email, mode: record.mode });
+});
+
+app.post('/api/email/confirm', (req, res) => {
+  const token = String(req.body?.token || '');
+  const record = token ? db.emailLinks[token] : null;
+  if (!record || record.expiresAt < Date.now()) {
+    if (record) {
+      delete db.emailLinks[token];
+      persist();
+    }
+    return res.status(400).json({ error: 'That confirmation link expired — send a new one.' });
+  }
+  delete db.emailLinks[token];
+
+  let user = record.mode === 'link' ? db.users[record.userId] || null : db.users[db.emailAccounts[record.email]] || null;
   if (!user) {
+    const age = ageFromBirthdate(record.birthdate);
+    if (age === null || age < 18) {
+      persist();
+      return res.status(403).json({ error: 'Next To Meet is for adults 18 and over.', blocked: true });
+    }
     user = {
       id: id('u_'),
-      nickname: googleNickname(profile, req.body?.nickname),
+      nickname: record.nickname,
       about: '',
       age,
       hue: crypto.randomInt(0, 360),
       createdAt: Date.now(),
-      google: profile,
     };
     db.users[user.id] = user;
-    db.googleAccounts[profile.sub] = user.id;
-  } else {
-    user.google = profile;
-    user.age = age;
   }
+
+  user.email = record.email;
+  db.emailAccounts[record.email] = user.id;
   persist();
 
-  res.json({ token: newSessionFor(user), user: publicUser(user) });
+  res.json({ token: newSessionFor(user), user: publicUser(user), remembered: true, mode: record.mode });
 });
 
-app.post('/api/account/google', async (req, res) => {
+app.delete('/api/account/email', (req, res) => {
   const user = userFromRequest(req);
   if (!user) return res.status(401).json({ error: 'Not signed in.' });
-  const check = await verifyGoogleCredential(req.body?.credential);
-  if (check.error) return res.status(400).json({ error: check.error });
-  const { profile } = check;
-  const linked = db.googleAccounts[profile.sub];
-  if (linked && linked !== user.id) {
-    return res.status(409).json({ error: 'That Google account is already connected to another profile.' });
+  if (user.email) {
+    if (db.emailAccounts[user.email] === user.id) delete db.emailAccounts[user.email];
+    delete user.email;
   }
-  db.googleAccounts[profile.sub] = user.id;
-  user.google = profile;
-  persist();
-  res.json({ user: publicUser(user) });
-});
-
-app.delete('/api/account/google', (req, res) => {
-  const user = userFromRequest(req);
-  if (!user) return res.status(401).json({ error: 'Not signed in.' });
-  if (user.google?.sub) delete db.googleAccounts[user.google.sub];
-  delete user.google;
   persist();
   res.json({ user: publicUser(user) });
 });
@@ -289,7 +366,7 @@ app.post('/api/upload', express.raw({ type: () => true, limit: '30mb' }), (req, 
   res.json({ url: `/uploads/${name}`, mime, size: body.length });
 });
 
-app.get('/api/config', (_req, res) => res.json({ googleClientId: GOOGLE_CLIENT_ID }));
+app.get('/api/config', (_req, res) => res.json({ emailReady: emailConfigured() }));
 
 app.get('/api/health', (_req, res) => res.json({ ok: true, users: Object.keys(db.users).length }));
 

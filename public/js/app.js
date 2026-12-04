@@ -1,6 +1,11 @@
 /* Next To Meet — client */
 
 const TOKEN_KEY = 'ntm.token';
+const REMEMBER_KEY = 'ntm.remember';
+
+function readRememberedToken() {
+  try { return localStorage.getItem(REMEMBER_KEY); } catch { return null; }
+}
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 
@@ -25,7 +30,7 @@ const icons = {
 };
 
 const state = {
-  token: sessionStorage.getItem(TOKEN_KEY) || null,
+  token: sessionStorage.getItem(TOKEN_KEY) || readRememberedToken(),
   user: null,
   socket: null,
   view: 'meet',
@@ -51,7 +56,7 @@ const state = {
   friends: new Set(),
   friendRequests: [],
   friendSent: new Set(),
-  config: { googleClientId: '' },
+  config: { emailReady: false },
   pendingCallSignals: [],
   ringTimer: null,
   callTicker: null,
@@ -821,133 +826,139 @@ function closeFriends() {
   $('#friendsModal').hidden = true;
 }
 
-/* ----------------------------------------------------------------- google */
+/* ------------------------------------------------------------------ gmail */
 
-function loadScript(src) {
-  return new Promise((resolve, reject) => {
-    if (document.querySelector(`script[src="${src}"]`)) return resolve();
-    const el = document.createElement('script');
-    el.src = src;
-    el.async = true;
-    el.onload = () => resolve();
-    el.onerror = () => reject(new Error('Could not load Google sign-in.'));
-    document.head.appendChild(el);
-  });
-}
-
-function googleButtonOptions() {
-  return {
-    theme: document.documentElement.dataset.theme === 'light' ? 'outline' : 'filled_black',
-    size: 'large',
-    text: 'continue_with',
-    shape: 'pill',
-    width: 280,
-  };
-}
-
-function mountGoogleButtons() {
-  const clientId = state.config.googleClientId;
-  if (!clientId || !window.google?.accounts?.id) return;
-  window.google.accounts.id.initialize({
-    client_id: clientId,
-    callback: (response) => googleCredential(response, $('#gate').hidden ? 'profile' : 'gate'),
-  });
-  const gate = $('#googleGate');
-  if (gate && !gate.childElementCount) {
-    gate.hidden = false;
-    window.google.accounts.id.renderButton(gate, googleButtonOptions());
-  }
-  mountProfileGoogle();
-}
-
-function mountProfileGoogle() {
-  const clientId = state.config.googleClientId;
-  const slot = $('#googleProfile');
-  if (!clientId || !window.google?.accounts?.id || !slot || slot.childElementCount) return;
-  window.google.accounts.id.renderButton(slot, googleButtonOptions());
+function rememberSession(token, user) {
+  state.token = token;
+  state.user = user;
+  sessionStorage.setItem(TOKEN_KEY, token);
+  try { localStorage.setItem(REMEMBER_KEY, token); } catch { /* storage blocked */ }
 }
 
 function renderAccounts() {
   const body = $('#accountsBody');
   if (!body) return;
-  const g = state.user?.google;
-  if (g) {
+  const email = state.user?.email;
+  if (email) {
     body.innerHTML = `
       <div class="account-row">
-        <span class="account-badge">G</span>
-        <div class="account-meta"><strong>Google</strong><span>${esc(g.email || g.name || 'Connected')}</span></div>
-        <span class="pill">Connected</span>
+        <span class="account-badge">@</span>
+        <div class="account-meta"><strong>Gmail</strong><span>${esc(email)}</span></div>
+        <span class="pill">Confirmed</span>
       </div>
-      <p class="fine">Use Continue with Google on the welcome screen next time.</p>
-      <button class="btn ghost" type="button" id="googleDisconnect">Disconnect Google</button>`;
-    $('#googleDisconnect').addEventListener('click', disconnectGoogle);
+      <p class="fine">This device stays signed in until you sign out.</p>
+      <button class="btn ghost" type="button" id="emailDisconnect">Disconnect Gmail</button>`;
+    $('#emailDisconnect').addEventListener('click', disconnectEmail);
     return;
   }
   body.innerHTML = `
-    <p class="hint">Connect Google to sign in with one tap next time.</p>
-    <div class="google-slot" id="googleProfile"></div>
-    ${state.config.googleClientId ? '' : '<p class="fine">Add GOOGLE_CLIENT_ID to the server environment to enable Google sign-in.</p>'}`;
-  mountProfileGoogle();
+    <p class="hint">Connect your Gmail: we send one confirmation link, you open it, and this device stays signed in.</p>
+    <label class="field"><span>Gmail address</span><input id="accountEmail" type="email" inputmode="email" autocomplete="email" placeholder="you@gmail.com"></label>
+    <button class="btn dark" type="button" id="accountEmailBtn">Send confirmation link</button>
+    ${state.config.emailReady ? '' : '<p class="fine">Email confirmation needs RESEND_API_KEY set in the server environment.</p>'}`;
+  $('#accountEmailBtn').addEventListener('click', () => startEmailLink($('#accountEmail').value));
 }
 
-async function googleCredential(response, mode) {
-  const credential = response?.credential;
-  if (!credential) return toast('Google sign-in was cancelled.', 'bad');
-
-  if (mode === 'gate') {
-    const nickname = $('#nickname').value.trim();
-    const birthdate = $('#dob').value;
-    if (!birthdate) return gateError('Add your birthday to continue.');
-    if (!$('#agree').checked) return gateError('Please agree to the community rules to continue.');
-    try {
-      const res = await fetch('/api/session/google', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ credential, birthdate, nickname }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) return gateError(data.error || 'Google sign-in failed.');
-      state.token = data.token;
-      state.user = data.user;
-      sessionStorage.setItem(TOKEN_KEY, data.token);
-      connect();
-    } catch {
-      gateError('Network error — please try again.');
-    }
-    return;
+async function startEmailLink(email) {
+  const address = String(email || '').trim();
+  if (!address) return toast('Enter your Gmail address first.', 'bad');
+  const btn = $('#accountEmailBtn');
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = 'Sending…';
   }
-
   try {
-    const res = await fetch('/api/account/google', {
+    const res = await fetch('/api/email/start', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` },
-      body: JSON.stringify({ credential }),
+      body: JSON.stringify({ email: address }),
     });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) return toast(data.error || 'Could not connect Google.', 'bad');
-    state.user = { ...state.user, ...data.user };
-    renderProfile();
-    renderMeChip();
-    toast('Google account connected.');
+    if (!res.ok) return toast(data.error || 'Could not send the confirmation email.', 'bad');
+    toast(`Confirmation sent to ${address}. Open the link in your Gmail, then reload this tab.`);
   } catch {
     toast('Network error — try again.', 'bad');
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = 'Send confirmation link';
+    }
   }
 }
 
-async function disconnectGoogle() {
+async function disconnectEmail() {
   try {
-    const res = await fetch('/api/account/google', {
+    const res = await fetch('/api/account/email', {
       method: 'DELETE',
       headers: { Authorization: `Bearer ${state.token}` },
     });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) return toast(data.error || 'Could not disconnect Google.', 'bad');
+    if (!res.ok) return toast(data.error || 'Could not disconnect Gmail.', 'bad');
     state.user = { ...state.user, ...data.user };
     renderProfile();
-    toast('Google disconnected.');
+    toast('Gmail disconnected.');
   } catch {
     toast('Network error — try again.', 'bad');
   }
+}
+
+async function gateEmailLink() {
+  const email = $('#emailAddr').value.trim();
+  const nickname = $('#nickname').value.trim();
+  const birthdate = $('#dob').value;
+  if (nickname.length < 2) return gateError('Pick a name with at least 2 characters.');
+  if (!birthdate) return gateError('Add your birthday to continue.');
+  if (!email) return gateError('Enter your Gmail address.');
+  if (!$('#agree').checked) return gateError('Please agree to the community rules to continue.');
+
+  const btn = $('#emailLinkBtn');
+  btn.disabled = true;
+  btn.textContent = 'Sending…';
+  gateError('');
+  try {
+    const res = await fetch('/api/email/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, nickname, birthdate }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) return gateError(data.error || 'Could not send the confirmation email.');
+    gateError(`Confirmation sent to ${email}. Open the link in your Gmail to finish signing in.`);
+  } catch {
+    gateError('Network error — please try again.');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Send confirmation to Gmail';
+  }
+}
+
+async function confirmFromUrl() {
+  const params = new URLSearchParams(window.location.search);
+  const token = params.get('confirm');
+  if (!token) return false;
+  window.history.replaceState({}, '', window.location.pathname);
+  $('#gate').hidden = false;
+  $('#shell').hidden = true;
+  gateError('Confirming your Gmail…');
+  try {
+    const res = await fetch('/api/email/confirm', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      gateError(data.error || 'That confirmation link did not work — send a new one.');
+      return true;
+    }
+    rememberSession(data.token, data.user);
+    gateError('');
+    connect();
+    toast('Gmail confirmed — you will stay signed in on this device.');
+  } catch {
+    gateError('Network error — please try again.');
+  }
+  return true;
 }
 
 /* ----------------------------------------------------------------- report */
@@ -1226,6 +1237,7 @@ function connect() {
 
 function signOut() {
   sessionStorage.removeItem(TOKEN_KEY);
+  try { localStorage.removeItem(REMEMBER_KEY); } catch { /* storage blocked */ }
   state.token = null;
   if (state.socket) {
     state.socket.removeAllListeners();
@@ -1251,6 +1263,7 @@ function wireUI() {
 
   $('#startBtn').addEventListener('click', startSearch);
   $('#cancelSearch').addEventListener('click', cancelSearch);
+  $('#emailLinkBtn').addEventListener('click', gateEmailLink);
 
   $('#nextBtn').addEventListener('click', () => {
     if (state.socket?.connected) state.socket.emit('room:next');
@@ -1465,22 +1478,19 @@ function wireUI() {
 
 wireUI();
 
-(async function initConfig() {
+(async function boot() {
   try {
     const res = await fetch('/api/config');
     const data = await res.json().catch(() => ({}));
-    state.config.googleClientId = String(data.googleClientId || '');
+    state.config.emailReady = Boolean(data.emailReady);
   } catch { /* offline */ }
-  if (!state.config.googleClientId) return;
-  try {
-    await loadScript('https://accounts.google.com/gsi/client');
-    mountGoogleButtons();
-  } catch { /* Google blocked */ }
-})();
 
-if (state.token) {
-  connect();
-} else {
-  $('#gate').hidden = false;
-  $('#shell').hidden = true;
-}
+  if (await confirmFromUrl()) return;
+
+  if (state.token) {
+    connect();
+  } else {
+    $('#gate').hidden = false;
+    $('#shell').hidden = true;
+  }
+})();
