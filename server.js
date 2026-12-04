@@ -50,20 +50,6 @@ function publicUser(u) {
 
 /* --------------------------------------------------------------------- age */
 
-function ageFromBirthdate(value) {
-  if (!value || typeof value !== 'string') return null;
-  const d = new Date(value + 'T00:00:00Z');
-  if (Number.isNaN(d.getTime())) return null;
-  const year = d.getUTCFullYear();
-  if (year < 1900) return null;
-  const now = new Date();
-  let age = now.getUTCFullYear() - year;
-  const m = now.getUTCMonth() - d.getUTCMonth();
-  if (m < 0 || (m === 0 && now.getUTCDate() < d.getUTCDate())) age--;
-  if (age < 0 || age > 120) return null;
-  return age;
-}
-
 const REPORT_REASONS = new Set([
   'nudity',
   'harassment',
@@ -98,15 +84,14 @@ function userFromRequest(req) {
 
 app.post('/api/session', (req, res) => {
   const nickname = String(req.body?.nickname || '').trim().replace(/\s+/g, ' ');
-  const about = String(req.body?.about || '').trim().slice(0, 160);
-  const age = ageFromBirthdate(req.body?.birthdate);
+  const age = Number(req.body?.age);
 
-  if (age === null) {
-    return res.status(400).json({ error: 'Enter a valid date of birth.' });
+  if (!Number.isInteger(age) || age < 1 || age > 110) {
+    return res.status(400).json({ error: 'Enter your age to continue.' });
   }
   if (age < 18) {
     return res.status(403).json({
-      error: 'You must be 18 or older to use Next To Meet.',
+      error: 'Next To Meet is for adults 18 and over.',
       blocked: true,
     });
   }
@@ -117,7 +102,7 @@ app.post('/api/session', (req, res) => {
   const user = {
     id: id('u_'),
     nickname,
-    about,
+    about: '',
     age,
     hue: crypto.randomInt(0, 360),
     createdAt: Date.now(),

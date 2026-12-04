@@ -27,7 +27,6 @@ const icons = {
 const state = {
   token: sessionStorage.getItem(TOKEN_KEY) || null,
   user: null,
-  dob: '',
   socket: null,
   view: 'meet',
   queueing: false,
@@ -85,17 +84,6 @@ function toast(message, kind = '') {
   toastTimer = setTimeout(() => { el.className = 'toast' + (kind === 'bad' ? ' bad' : ''); }, 3400);
 }
 
-function calcAge(dob) {
-  if (!dob) return null;
-  const d = new Date(dob + 'T00:00:00');
-  if (Number.isNaN(d.getTime())) return null;
-  const now = new Date();
-  let age = now.getFullYear() - d.getFullYear();
-  const m = now.getMonth() - d.getMonth();
-  if (m < 0 || (m === 0 && now.getDate() < d.getDate())) age--;
-  return age;
-}
-
 function shortTime(ts) {
   if (!ts) return '';
   const d = new Date(ts);
@@ -123,54 +111,33 @@ function previewText(last) {
   return last.text || '';
 }
 
-/* ---------------------------------------------------------------- age gate */
+/* --------------------------------------------------------------- welcome */
 
-function gateError(which, message) {
-  const el = $(which === 1 ? '#gateErr1' : '#gateErr2');
-  el.textContent = message || '';
+function gateError(message) {
+  $('#gateErr').textContent = message || '';
 }
 
-function gateStep(n) {
-  $('#gateForm1').hidden = n !== 1;
-  $('#gateForm2').hidden = n !== 2;
-  if (n === 2) $('#nickname').focus();
-}
-
-$('#gateForm1').addEventListener('submit', (e) => {
-  e.preventDefault();
-  const dob = $('#dob').value;
-  const age = calcAge(dob);
-  if (!dob || age === null) return gateError(1, 'Enter a valid date of birth.');
-  if (age < 18) {
-    return gateError(1, 'You must be 18 or older to use Next To Meet. Come back when you are.');
-  }
-  if (age > 110) return gateError(1, 'Enter a valid date of birth.');
-  if (!$('#confirm18').checked) return gateError(1, 'Please confirm that you are 18 or older.');
-  gateError(1, '');
-  state.dob = dob;
-  gateStep(2);
-});
-
-$('#gateBack').addEventListener('click', () => gateStep(1));
-
-$('#gateForm2').addEventListener('submit', async (e) => {
+$('#gateForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   const nickname = $('#nickname').value.trim();
-  const about = $('#about').value.trim();
-  if (nickname.length < 2) return gateError(2, 'Pick a nickname with at least 2 characters.');
+  const age = Number($('#age').value);
+  if (nickname.length < 2) return gateError('Pick a name with at least 2 characters.');
+  if (!Number.isInteger(age) || age < 1 || age > 110) return gateError('Enter your age to continue.');
+  if (age < 18) return gateError('Next To Meet is for adults 18 and over.');
+  if (!$('#agree').checked) return gateError('Please agree to the community rules to continue.');
 
   const btn = $('#enterBtn');
   btn.disabled = true;
-  btn.textContent = 'Checking…';
+  btn.textContent = 'One moment…';
   try {
     const res = await fetch('/api/session', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ nickname, about, birthdate: state.dob }),
+      body: JSON.stringify({ nickname, age }),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      gateError(2, data.error || 'Could not create your account.');
+      gateError(data.error || 'Could not create your account.');
       return;
     }
     state.token = data.token;
@@ -178,10 +145,10 @@ $('#gateForm2').addEventListener('submit', async (e) => {
     sessionStorage.setItem(TOKEN_KEY, data.token);
     connect();
   } catch {
-    gateError(2, 'Network error — please try again.');
+    gateError('Network error — please try again.');
   } finally {
     btn.disabled = false;
-    btn.textContent = 'Enter Next To Meet';
+    btn.textContent = 'Continue';
   }
 });
 
