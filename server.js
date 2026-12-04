@@ -50,6 +50,20 @@ function publicUser(u) {
 
 /* --------------------------------------------------------------------- age */
 
+function ageFromBirthdate(value) {
+  if (!value || typeof value !== 'string') return null;
+  const d = new Date(value + 'T00:00:00Z');
+  if (Number.isNaN(d.getTime())) return null;
+  const year = d.getUTCFullYear();
+  if (year < 1900) return null;
+  const now = new Date();
+  let age = now.getUTCFullYear() - year;
+  const m = now.getUTCMonth() - d.getUTCMonth();
+  if (m < 0 || (m === 0 && now.getUTCDate() < d.getUTCDate())) age--;
+  if (age < 0 || age > 120) return null;
+  return age;
+}
+
 const REPORT_REASONS = new Set([
   'nudity',
   'harassment',
@@ -84,10 +98,10 @@ function userFromRequest(req) {
 
 app.post('/api/session', (req, res) => {
   const nickname = String(req.body?.nickname || '').trim().replace(/\s+/g, ' ');
-  const age = Number(req.body?.age);
+  const age = ageFromBirthdate(req.body?.birthdate);
 
-  if (!Number.isInteger(age) || age < 1 || age > 110) {
-    return res.status(400).json({ error: 'Enter your age to continue.' });
+  if (age === null) {
+    return res.status(400).json({ error: 'Enter your birthday to continue.' });
   }
   if (age < 18) {
     return res.status(403).json({

@@ -54,6 +54,29 @@ const state = {
   reportTarget: null,
 };
 
+/* ------------------------------------------------------------------ theme */
+
+const THEME_KEY = 'ntm.theme';
+
+function applyTheme(theme) {
+  document.documentElement.dataset.theme = theme;
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute('content', theme === 'light' ? '#fff5f3' : '#160b12');
+  for (const btn of $$('[data-theme-toggle]')) {
+    btn.setAttribute('aria-label', theme === 'light' ? 'Switch to dark mode' : 'Switch to light mode');
+  }
+}
+
+applyTheme(document.documentElement.dataset.theme === 'light' ? 'light' : 'dark');
+
+for (const btn of $$('[data-theme-toggle]')) {
+  btn.addEventListener('click', () => {
+    const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
+    try { localStorage.setItem(THEME_KEY, next); } catch { /* storage blocked */ }
+    applyTheme(next);
+  });
+}
+
 /* ------------------------------------------------------------------ utils */
 
 function esc(str) {
@@ -82,6 +105,17 @@ function toast(message, kind = '') {
   el.className = 'toast on' + (kind === 'bad' ? ' bad' : '');
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { el.className = 'toast' + (kind === 'bad' ? ' bad' : ''); }, 3400);
+}
+
+function calcAge(dob) {
+  if (!dob) return null;
+  const d = new Date(dob + 'T00:00:00');
+  if (Number.isNaN(d.getTime())) return null;
+  const now = new Date();
+  let age = now.getFullYear() - d.getFullYear();
+  const m = now.getMonth() - d.getMonth();
+  if (m < 0 || (m === 0 && now.getDate() < d.getDate())) age--;
+  return age;
 }
 
 function shortTime(ts) {
@@ -120,9 +154,10 @@ function gateError(message) {
 $('#gateForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   const nickname = $('#nickname').value.trim();
-  const age = Number($('#age').value);
+  const dob = $('#dob').value;
+  const age = calcAge(dob);
   if (nickname.length < 2) return gateError('Pick a name with at least 2 characters.');
-  if (!Number.isInteger(age) || age < 1 || age > 110) return gateError('Enter your age to continue.');
+  if (!dob || age === null || age < 1 || age > 110) return gateError('Enter a valid birthday to continue.');
   if (age < 18) return gateError('Next To Meet is for adults 18 and over.');
   if (!$('#agree').checked) return gateError('Please agree to the community rules to continue.');
 
@@ -133,7 +168,7 @@ $('#gateForm').addEventListener('submit', async (e) => {
     const res = await fetch('/api/session', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ nickname, age }),
+      body: JSON.stringify({ nickname, birthdate: dob }),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
