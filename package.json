@@ -3,6 +3,9 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
   "description": "Random video chat with Next, DMs, voice calls and 18+ verification.",
   "scripts": {
     "start": "node server.js",
