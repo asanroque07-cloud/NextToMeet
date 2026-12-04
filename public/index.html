@@ -1,0 +1,254 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Next To Meet — meet someone new</title>
+<meta name="description" content="Adults-only random video chat. Meet someone new, hit Next, keep the good ones in chat.">
+<meta name="theme-color" content="#0a0b12">
+<link rel="stylesheet" href="/css/styles.css">
+</head>
+<body class="app">
+
+<!-- ============================== AGE GATE ============================== -->
+<section class="gate" id="gate">
+  <div class="gate-bg" aria-hidden="true"></div>
+  <div class="gate-card">
+    <div class="brand">Next<i>To</i>Meet</div>
+    <p class="tagline">Random video chat with real people. Hit <b>Next</b> the moment you want someone else.</p>
+    <span class="pill pill-18">🔞 18+ only</span>
+
+    <form class="stack" id="gateForm1" autocomplete="off">
+      <label class="field">
+        <span>Your date of birth</span>
+        <input id="dob" type="date" required>
+      </label>
+      <label class="check">
+        <input type="checkbox" id="confirm18">
+        <span>I confirm that I am <b>18 years or older</b> and agree to keep this space respectful.</span>
+      </label>
+      <p class="err" id="gateErr1" role="alert"></p>
+      <button class="btn primary block" type="submit">Verify my age</button>
+    </form>
+
+    <form class="stack" id="gateForm2" hidden autocomplete="off">
+      <p class="verified">✓ Age verified — adults only</p>
+      <label class="field">
+        <span>Nickname</span>
+        <input id="nickname" maxlength="24" placeholder="What should people call you?" required>
+      </label>
+      <label class="field">
+        <span>About you <em>optional</em></span>
+        <input id="about" maxlength="160" placeholder="Music, films, or your worst joke.">
+      </label>
+      <p class="err" id="gateErr2" role="alert"></p>
+      <button class="btn primary block" type="submit" id="enterBtn">Enter Next To Meet</button>
+      <button class="btn ghost block" type="button" id="gateBack">Change my date of birth</button>
+    </form>
+
+    <p class="fine">You must be 18 or older. Accounts reported for nudity, harassment or being underage are removed. Your nickname and camera are all anyone sees.</p>
+  </div>
+</section>
+
+<!-- ================================ APP ================================ -->
+<div class="shell" id="shell" hidden>
+  <header class="topbar">
+    <div class="brand small">Next<i>To</i>Meet</div>
+    <nav class="tabs" aria-label="Main">
+      <button class="tab is-active" data-view="meet">Meet</button>
+      <button class="tab" data-view="chats">Chats<span class="tab-count" id="chatCount" hidden></span></button>
+      <button class="tab" data-view="profile">Profile</button>
+    </nav>
+    <div class="me-chip" id="meChip"></div>
+  </header>
+
+  <main class="main">
+    <!-- ----------------------------- MEET ----------------------------- -->
+    <section class="view" id="view-meet">
+      <div class="stage">
+        <div class="pane pane-idle" id="paneIdle">
+          <div class="orb-row" aria-hidden="true">
+            <span class="av" style="--h:268">AM</span>
+            <span class="av" style="--h:186">KD</span>
+            <span class="av" style="--h:22">SR</span>
+            <span class="av" style="--h:330">JT</span>
+          </div>
+          <h1>Meet someone new, right now.</h1>
+          <p class="lead">One tap starts a live video chat with a stranger. Not feeling it? Hit <b>Next</b> — no swiping, no algorithm.</p>
+          <button class="btn primary lg" id="startBtn">Start meeting</button>
+          <p class="hint">Every account is verified 18+. You can report anyone from the call or from a chat.</p>
+        </div>
+
+        <div class="pane pane-search" id="paneSearching" hidden>
+          <div class="radar"><span class="av xl" id="searchAvatar"></span></div>
+          <h2>Looking for someone…</h2>
+          <p class="hint" id="searchHint">Finding the next available person.</p>
+          <button class="btn ghost" id="cancelSearch">Cancel</button>
+          <p class="hint tiny">Tip: open this page in a second tab or another browser to try a full match.</p>
+        </div>
+
+        <div class="pane-room" id="paneRoom" hidden>
+          <div class="video-stage">
+            <video id="remoteVideo" playsinline autoplay></video>
+            <div class="remote-fallback" id="remoteFallback">
+              <span class="av xl" id="remoteAvatar"></span>
+              <p id="remoteFallbackText">Connecting…</p>
+            </div>
+            <div class="partner-badge" id="partnerBadge"></div>
+            <div class="local-wrap">
+              <video id="localVideo" class="pip" playsinline autoplay muted></video>
+              <span class="local-off" id="localOff" hidden>Camera off</span>
+            </div>
+            <div class="media-note" id="mediaNote" hidden></div>
+          </div>
+          <div class="controls">
+            <button class="ctl" id="micBtn" title="Mute microphone" aria-label="Mute microphone"></button>
+            <button class="ctl" id="camBtn" title="Turn camera off" aria-label="Turn camera off"></button>
+            <button class="ctl" id="addBtn" title="Add to my chats" aria-label="Add to my chats"></button>
+            <button class="ctl danger" id="reportBtn" title="Report this account" aria-label="Report this account"></button>
+            <div class="spacer"></div>
+            <button class="btn primary" id="nextBtn">Next <kbd>→</kbd></button>
+            <button class="btn dark" id="stopBtn">Stop</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ----------------------------- CHATS ----------------------------- -->
+    <section class="view" id="view-chats" hidden>
+      <div class="chats" id="chatsLayout">
+        <aside class="conv-pane">
+          <div class="conv-head">
+            <h2>Chats</h2>
+            <p class="hint">People you kept while meeting.</p>
+          </div>
+          <div class="conv-items" id="conversationList"></div>
+        </aside>
+
+        <section class="thread-pane" id="threadPane">
+          <div class="thread-empty" id="threadEmpty">
+            <div class="thread-empty-art" aria-hidden="true">💬</div>
+            <p>Pick a chat to send a message, a photo, a video, or start a voice call.</p>
+          </div>
+          <div class="thread-body" id="threadBody" hidden>
+            <header class="thread-head">
+              <button class="icon-btn back" id="threadBack" aria-label="Back to chats">‹</button>
+              <span class="av" id="threadAvatar"></span>
+              <div class="thread-who">
+                <strong id="threadName"></strong>
+                <span class="status" id="threadStatus"></span>
+              </div>
+              <button class="icon-btn" id="callBtn" title="Start a voice call" aria-label="Start a voice call"></button>
+              <button class="icon-btn" id="threadReport" title="Report this account" aria-label="Report this account"></button>
+            </header>
+            <div class="messages" id="messages"></div>
+            <div class="typing" id="typingRow" hidden>typing…</div>
+            <form class="composer" id="composer">
+              <button type="button" class="icon-btn" id="attachImage" title="Send an image" aria-label="Send an image"></button>
+              <button type="button" class="icon-btn" id="attachVideo" title="Send a video" aria-label="Send a video"></button>
+              <input id="messageInput" type="text" placeholder="Write a message…" autocomplete="off" maxlength="2000">
+              <button class="btn primary send" type="submit">Send</button>
+              <input type="file" id="fileImage" accept="image/png,image/jpeg,image/webp,image/gif" hidden>
+              <input type="file" id="fileVideo" accept="video/mp4,video/webm,video/quicktime" hidden>
+            </form>
+          </div>
+        </section>
+      </div>
+    </section>
+
+    <!-- ---------------------------- PROFILE ---------------------------- -->
+    <section class="view" id="view-profile" hidden>
+      <div class="profile">
+        <div class="profile-card">
+          <div class="profile-top">
+            <span class="av xxl" id="profileAvatar"></span>
+            <div>
+              <h1 id="profileName">—</h1>
+              <div class="row gap">
+                <span class="pill verified-pill">✓ 18+ verified</span>
+                <span class="pill" id="profileAge">—</span>
+              </div>
+            </div>
+          </div>
+          <p class="about" id="profileAbout"></p>
+          <div class="stats">
+            <div><strong id="statChats">0</strong><span>chats</span></div>
+            <div><strong id="statJoined">—</strong><span>member since</span></div>
+          </div>
+        </div>
+
+        <form class="profile-card form" id="profileForm">
+          <h2>Edit profile</h2>
+          <label class="field"><span>Nickname</span><input id="editNickname" maxlength="24" required></label>
+          <label class="field"><span>About you</span><input id="editAbout" maxlength="160"></label>
+          <p class="err" id="profileErr" role="alert"></p>
+          <button class="btn primary" type="submit">Save changes</button>
+        </form>
+
+        <div class="profile-card">
+          <h2>Safety</h2>
+          <ul class="safety-list">
+            <li><b>18+ only.</b> Age is checked before you enter, and every account is marked as an adult.</li>
+            <li><b>Report anything.</b> Use the flag in a call or chat — reports are reviewed and repeat offenders lose access.</li>
+            <li><b>Never share personal details</b> with someone you just met. Keep conversations in the app.</li>
+          </ul>
+          <button class="btn dark" id="signOutBtn">Sign out of this tab</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <nav class="tabbar" aria-label="Main">
+    <button class="tab is-active" data-view="meet"><span class="ico">◉</span>Meet</button>
+    <button class="tab" data-view="chats"><span class="ico">✉</span>Chats<span class="tab-count" id="chatCountMobile" hidden></span></button>
+    <button class="tab" data-view="profile"><span class="ico">☺</span>Profile</button>
+  </nav>
+</div>
+
+<!-- ============================ CALL LAYER ============================ -->
+<div class="call-layer" id="callLayer" hidden>
+  <div class="call-card">
+    <span class="av xxl" id="callAvatar"></span>
+    <h2 id="callName">Call</h2>
+    <p class="call-status" id="callStatus">—</p>
+    <div class="call-actions" id="callActions"></div>
+  </div>
+  <audio id="callAudio" autoplay></audio>
+</div>
+
+<!-- ============================ REPORT MODAL ============================ -->
+<div class="modal" id="reportModal" hidden>
+  <form class="modal-card" id="reportForm">
+    <h2>Report <span id="reportName">this account</span></h2>
+    <p class="hint">Reports are confidential. The person is never told who reported them.</p>
+    <label class="field">
+      <span>Reason</span>
+      <select id="reportReason" required>
+        <option value="">Choose a reason…</option>
+        <option value="nudity">Nudity or sexual content</option>
+        <option value="harassment">Harassment or hate</option>
+        <option value="underage">Looks under 18</option>
+        <option value="spam">Spam or scam</option>
+        <option value="violence">Violence or threats</option>
+        <option value="impersonation">Pretending to be someone else</option>
+        <option value="other">Something else</option>
+      </select>
+    </label>
+    <label class="field">
+      <span>Details <em>optional</em></span>
+      <textarea id="reportDetails" rows="3" maxlength="500" placeholder="What happened?"></textarea>
+    </label>
+    <p class="err" id="reportErr" role="alert"></p>
+    <div class="row end">
+      <button class="btn ghost" type="button" id="reportCancel">Cancel</button>
+      <button class="btn danger" type="submit" id="reportSubmit">Submit report</button>
+    </div>
+  </form>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script src="/socket.io/socket.io.js"></script>
+<script src="/js/app.js"></script>
+</body>
+</html>

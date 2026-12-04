@@ -1,0 +1,1178 @@
+/* Next To Meet — client */
+
+const TOKEN_KEY = 'ntm.token';
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
+
+const ICE = {
+  iceServers: [
+    { urls: ['stun:stun.l.google.com:19302', 'stun:global.stun.twilio.com:3478'] },
+  ],
+};
+
+const icons = {
+  mic: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2.5" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M9 21h6"/></svg>',
+  micOff: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2.5" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 10 5.6M12 17.5V21M9 21h6"/><path d="M3 3l18 18"/></svg>',
+  cam: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="6" width="13" height="12" rx="2.5"/><path d="M15.5 10.5 21.5 7v10l-6-3.5z"/></svg>',
+  camOff: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="6" width="13" height="12" rx="2.5"/><path d="M15.5 10.5 21.5 7v10l-6-3.5z"/><path d="M3 3l18 18"/></svg>',
+  userPlus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3.6"/><path d="M2.8 20.5a6.2 6.2 0 0 1 12.4 0M19 7.5v6M22 10.5h-6"/></svg>',
+  userCheck: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3.6"/><path d="M2.8 20.5a6.2 6.2 0 0 1 12.4 0M16.5 11.5l2 2 4-4.5"/></svg>',
+  flag: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 21V4M5 4.5h11.5l-1.8 4 1.8 4H5"/></svg>',
+  phone: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21.5 16.9v2a2 2 0 0 1-2.2 2 19 19 0 0 1-8.3-3 18.6 18.6 0 0 1-5.7-5.7 19 19 0 0 1-3-8.4A2 2 0 0 1 4.5 2h2a2 2 0 0 1 2 1.7c.1.9.3 1.8.6 2.6a2 2 0 0 1-.5 2.1L7.7 9.6a15 15 0 0 0 6.7 6.7l1.2-1.2a2 2 0 0 1 2.1-.4c.8.3 1.7.5 2.6.6a2 2 0 0 1 1.7 2Z"/></svg>',
+  phoneOff: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21.5 16.9v2a2 2 0 0 1-2.2 2 19 19 0 0 1-8.3-3 18.6 18.6 0 0 1-5.7-5.7 19 19 0 0 1-3-8.4A2 2 0 0 1 4.5 2h2a2 2 0 0 1 2 1.7c.1.9.3 1.8.6 2.6a2 2 0 0 1-.5 2.1L7.7 9.6a15 15 0 0 0 6.7 6.7l1.2-1.2a2 2 0 0 1 2.1-.4c.8.3 1.7.5 2.6.6a2 2 0 0 1 1.7 2Z"/><path d="M2.5 2.5l19 19"/></svg>',
+  image: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3.5" width="18" height="17" rx="3"/><circle cx="8.8" cy="9" r="1.8"/><path d="M21 15.5 16 10 5 20.5"/></svg>',
+  video: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="5" width="19" height="14" rx="3"/><path d="M8 5v14M16 5v14M2.5 10.5h19M2.5 14.5h19"/></svg>',
+};
+
+const state = {
+  token: sessionStorage.getItem(TOKEN_KEY) || null,
+  user: null,
+  dob: '',
+  socket: null,
+  view: 'meet',
+  queueing: false,
+  searchStartedAt: 0,
+  room: null,
+  link: null,
+  localStream: null,
+  micOn: true,
+  camOn: true,
+  mediaBlocked: false,
+  pendingRoomSignals: [],
+  conversations: [],
+  activeConv: null,
+  messages: {},
+  unread: {},
+  call: null,
+  callLink: null,
+  callStream: null,
+  callMuted: false,
+  pendingCallSignals: [],
+  ringTimer: null,
+  callTicker: null,
+  typingTimer: null,
+  addedIds: new Set(),
+  reportTarget: null,
+};
+
+/* ------------------------------------------------------------------ utils */
+
+function esc(str) {
+  return String(str ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+function initials(name) {
+  const parts = String(name || '?').trim().split(/\s+/).slice(0, 2);
+  return parts.map((p) => p[0]).join('').toUpperCase() || '?';
+}
+
+function avatarHTML(user, size = '') {
+  return `<span class="av ${size}" style="--h:${Number(user.hue) || 260}">${esc(initials(user.nickname))}</span>`;
+}
+
+function paintAvatar(el, user) {
+  if (!el || !user) return;
+  el.style.setProperty('--h', Number(user.hue) || 260);
+  el.textContent = initials(user.nickname);
+}
+
+let toastTimer = null;
+function toast(message, kind = '') {
+  const el = $('#toast');
+  el.textContent = message;
+  el.className = 'toast on' + (kind === 'bad' ? ' bad' : '');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.className = 'toast' + (kind === 'bad' ? ' bad' : ''); }, 3400);
+}
+
+function calcAge(dob) {
+  if (!dob) return null;
+  const d = new Date(dob + 'T00:00:00');
+  if (Number.isNaN(d.getTime())) return null;
+  const now = new Date();
+  let age = now.getFullYear() - d.getFullYear();
+  const m = now.getMonth() - d.getMonth();
+  if (m < 0 || (m === 0 && now.getDate() < d.getDate())) age--;
+  return age;
+}
+
+function shortTime(ts) {
+  if (!ts) return '';
+  const d = new Date(ts);
+  const now = new Date();
+  const sameDay = d.toDateString() === now.toDateString();
+  if (sameDay) return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  return d.toLocaleDateString([], { day: 'numeric', month: 'short' });
+}
+
+function clockTime(ts) {
+  return new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+function formatDuration(ms) {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  const m = Math.floor(total / 60);
+  const s = total % 60;
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+function previewText(last) {
+  if (!last) return 'Say hi 👋';
+  if (last.kind === 'image') return '📷 Photo';
+  if (last.kind === 'video') return '🎬 Video';
+  return last.text || '';
+}
+
+/* ---------------------------------------------------------------- age gate */
+
+function gateError(which, message) {
+  const el = $(which === 1 ? '#gateErr1' : '#gateErr2');
+  el.textContent = message || '';
+}
+
+function gateStep(n) {
+  $('#gateForm1').hidden = n !== 1;
+  $('#gateForm2').hidden = n !== 2;
+  if (n === 2) $('#nickname').focus();
+}
+
+$('#gateForm1').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const dob = $('#dob').value;
+  const age = calcAge(dob);
+  if (!dob || age === null) return gateError(1, 'Enter a valid date of birth.');
+  if (age < 18) {
+    return gateError(1, 'You must be 18 or older to use Next To Meet. Come back when you are.');
+  }
+  if (age > 110) return gateError(1, 'Enter a valid date of birth.');
+  if (!$('#confirm18').checked) return gateError(1, 'Please confirm that you are 18 or older.');
+  gateError(1, '');
+  state.dob = dob;
+  gateStep(2);
+});
+
+$('#gateBack').addEventListener('click', () => gateStep(1));
+
+$('#gateForm2').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const nickname = $('#nickname').value.trim();
+  const about = $('#about').value.trim();
+  if (nickname.length < 2) return gateError(2, 'Pick a nickname with at least 2 characters.');
+
+  const btn = $('#enterBtn');
+  btn.disabled = true;
+  btn.textContent = 'Checking…';
+  try {
+    const res = await fetch('/api/session', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ nickname, about, birthdate: state.dob }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      gateError(2, data.error || 'Could not create your account.');
+      return;
+    }
+    state.token = data.token;
+    state.user = data.user;
+    sessionStorage.setItem(TOKEN_KEY, data.token);
+    connect();
+  } catch {
+    gateError(2, 'Network error — please try again.');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Enter Next To Meet';
+  }
+});
+
+/* ----------------------------------------------------------------- webrtc */
+
+class PeerLink {
+  constructor({ initiator, onSignal, onStream, onState }) {
+    this.initiator = initiator;
+    this.onSignal = onSignal;
+    this.onStream = onStream;
+    this.onState = onState;
+    this.pending = [];
+    this.closed = false;
+    this.pc = new RTCPeerConnection(ICE);
+
+    this.pc.ontrack = (event) => {
+      const [stream] = event.streams;
+      if (stream) this.onStream(stream, event.track);
+    };
+    this.pc.onicecandidate = (event) => {
+      if (event.candidate) this.onSignal({ candidate: event.candidate });
+    };
+    this.pc.onconnectionstatechange = () => {
+      if (this.onState) this.onState(this.pc.connectionState);
+    };
+  }
+
+  addStream(stream) {
+    if (!stream) return;
+    for (const track of stream.getTracks()) this.pc.addTrack(track, stream);
+  }
+
+  async start() {
+    if (!this.initiator || this.closed) return;
+    const offer = await this.pc.createOffer();
+    await this.pc.setLocalDescription(offer);
+    this.onSignal({ sdp: this.pc.localDescription });
+  }
+
+  async handle(data) {
+    if (this.closed || !data) return;
+    try {
+      if (data.sdp) {
+        await this.pc.setRemoteDescription(data.sdp);
+        await this.flushCandidates();
+        if (data.sdp.type === 'offer') {
+          const answer = await this.pc.createAnswer();
+          await this.pc.setLocalDescription(answer);
+          this.onSignal({ sdp: this.pc.localDescription });
+        }
+      } else if (data.candidate) {
+        if (this.pc.remoteDescription) await this.pc.addIceCandidate(data.candidate);
+        else this.pending.push(data.candidate);
+      }
+    } catch (err) {
+      console.warn('WebRTC signal failed', err);
+    }
+  }
+
+  async flushCandidates() {
+    for (const candidate of this.pending.splice(0)) {
+      try { await this.pc.addIceCandidate(candidate); } catch { /* ignore */ }
+    }
+  }
+
+  close() {
+    this.closed = true;
+    try { this.pc.close(); } catch { /* ignore */ }
+  }
+}
+
+async function getMedia({ video, audio }) {
+  if (!navigator.mediaDevices?.getUserMedia) return null;
+  try {
+    return await navigator.mediaDevices.getUserMedia({
+      video: video ? { width: { ideal: 960 }, height: { ideal: 720 }, facingMode: 'user' } : false,
+      audio,
+    });
+  } catch {
+    if (video) {
+      try { return await navigator.mediaDevices.getUserMedia({ video: false, audio }); } catch { /* ignore */ }
+    }
+    return null;
+  }
+}
+
+async function ensureLocalMedia() {
+  if (state.localStream) return state.localStream;
+  state.localStream = await getMedia({ video: true, audio: true });
+  state.mediaBlocked = !state.localStream;
+  if (state.localStream) {
+    state.micOn = state.localStream.getAudioTracks().length > 0;
+    state.camOn = state.localStream.getVideoTracks().length > 0;
+  }
+  return state.localStream;
+}
+
+function stopLocalMedia() {
+  if (state.localStream) {
+    for (const track of state.localStream.getTracks()) track.stop();
+  }
+  state.localStream = null;
+  state.micOn = true;
+  state.camOn = true;
+}
+
+function paintLocalVideo() {
+  const video = $('#localVideo');
+  const hasVideo = Boolean(state.localStream?.getVideoTracks().length) && state.camOn;
+  if (hasVideo) {
+    video.srcObject = state.localStream;
+    video.hidden = false;
+    $('#localOff').hidden = true;
+    video.play().catch(() => {});
+  } else {
+    video.srcObject = null;
+    video.hidden = true;
+    $('#localOff').hidden = false;
+    $('#localOff').textContent = state.mediaBlocked ? 'No camera' : 'Camera off';
+  }
+  syncMediaButtons();
+}
+
+function syncMediaButtons() {
+  const mic = $('#micBtn');
+  const cam = $('#camBtn');
+  mic.innerHTML = state.micOn ? icons.mic : icons.micOff;
+  mic.classList.toggle('off', !state.micOn);
+  mic.title = state.micOn ? 'Mute microphone' : 'Unmute microphone';
+  cam.innerHTML = state.camOn ? icons.cam : icons.camOff;
+  cam.classList.toggle('off', !state.camOn);
+  cam.title = state.camOn ? 'Turn camera off' : 'Turn camera on';
+}
+
+function paintMediaNote() {
+  const note = $('#mediaNote');
+  if (state.mediaBlocked) {
+    note.hidden = false;
+    note.textContent = 'Camera and microphone are unavailable — you can still see and hear your partner.';
+    return;
+  }
+  note.hidden = true;
+  note.textContent = '';
+}
+
+/* ------------------------------------------------------------ meet screen */
+
+function renderMeet() {
+  const inRoom = Boolean(state.room);
+  $('#paneIdle').hidden = inRoom || state.queueing;
+  $('#paneSearching').hidden = !state.queueing || inRoom;
+  $('#paneRoom').hidden = !inRoom;
+
+  if (state.queueing && !inRoom) {
+    paintAvatar($('#searchAvatar'), state.user);
+    const waited = Math.floor((Date.now() - state.searchStartedAt) / 1000);
+    $('#searchHint').textContent = waited > 8
+      ? 'Still looking… you will be paired with the next person who hits Start.'
+      : 'Finding the next available person.';
+  }
+
+  if (inRoom) {
+    const partner = state.room.partner;
+    paintAvatar($('#remoteAvatar'), partner);
+    if (!$('#remoteVideo').classList.contains('is-live')) {
+      $('#remoteFallbackText').textContent = `Connecting to ${partner.nickname}…`;
+    }
+    $('#partnerBadge').innerHTML = `${avatarHTML(partner)}<span>${esc(partner.nickname)} <small>· ${partner.age}</small></span>`;
+    const addBtn = $('#addBtn');
+    const added = state.addedIds.has(partner.id) || state.conversations.some((c) => c.partner?.id === partner.id);
+    addBtn.innerHTML = added ? icons.userCheck : icons.userPlus;
+    addBtn.classList.toggle('added', added);
+    addBtn.disabled = added;
+    addBtn.title = added ? 'Already in your chats' : 'Add to my chats';
+    syncMediaButtons();
+  }
+}
+
+async function startSearch() {
+  if (!state.socket?.connected) return toast('Still connecting — one moment.', 'bad');
+  state.queueing = true;
+  state.searchStartedAt = Date.now();
+  renderMeet();
+  state.socket.emit('queue:join');
+  clearInterval(state.searchTicker);
+  state.searchTicker = setInterval(() => {
+    if (!state.queueing || state.room) return clearInterval(state.searchTicker);
+    renderMeet();
+  }, 3000);
+}
+
+function cancelSearch() {
+  state.socket.emit('queue:leave');
+  state.queueing = false;
+  clearInterval(state.searchTicker);
+  renderMeet();
+}
+
+function closeRoomLink() {
+  if (state.link) {
+    state.link.close();
+    state.link = null;
+  }
+}
+
+function teardownRoom({ keepMedia = false } = {}) {
+  closeRoomLink();
+  state.room = null;
+  state.pendingRoomSignals = [];
+  const video = $('#remoteVideo');
+  video.srcObject = null;
+  video.classList.remove('is-live');
+  $('#remoteFallback').hidden = false;
+  $('#remoteFallbackText').textContent = 'Connecting…';
+  if (!keepMedia) stopLocalMedia();
+  paintLocalVideo();
+  renderMeet();
+}
+
+async function handleMatch(payload) {
+  closeRoomLink();
+  state.queueing = false;
+  clearInterval(state.searchTicker);
+  state.room = { roomId: payload.roomId, partner: payload.partner, initiator: payload.initiator };
+  state.pendingRoomSignals = [];
+  renderMeet();
+
+  await ensureLocalMedia();
+  if (!state.room || state.room.roomId !== payload.roomId) return;
+  paintLocalVideo();
+  paintMediaNote();
+
+  const { roomId, initiator } = payload;
+  const link = new PeerLink({
+    initiator,
+    onSignal: (data) => state.socket.emit('rtc:signal', { roomId, data }),
+    onStream: (stream) => {
+      if (!state.room || state.room.roomId !== roomId) return;
+      const video = $('#remoteVideo');
+      video.srcObject = stream;
+      const hasVideo = stream.getVideoTracks().length > 0;
+      if (hasVideo) {
+        video.classList.add('is-live');
+        $('#remoteFallback').hidden = true;
+      } else {
+        $('#remoteFallbackText').textContent = `${state.room.partner.nickname} is voice only`;
+      }
+      video.play().catch(() => toast('Tap the video to enable sound.'));
+    },
+    onState: (connectionState) => {
+      if (!state.room || state.room.roomId !== roomId) return;
+      if (connectionState === 'connected') {
+        if ($('#remoteVideo').classList.contains('is-live')) $('#remoteFallback').hidden = true;
+      }
+      if (connectionState === 'failed') {
+        toast('Connection lost. Hit Next to meet someone else.', 'bad');
+      }
+    },
+  });
+  state.link = link;
+  if (state.localStream) link.addStream(state.localStream);
+  for (const data of state.pendingRoomSignals.splice(0)) link.handle(data);
+  await link.start();
+}
+
+/* ------------------------------------------------------------------- chat */
+
+function sortConversations() {
+  state.conversations.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+}
+
+function renderConversations() {
+  const list = $('#conversationList');
+  if (!state.conversations.length) {
+    list.innerHTML = '<p class="empty">No chats yet. While you are meeting someone, tap the add button to keep them here.</p>';
+    return;
+  }
+  list.innerHTML = state.conversations
+    .map((conv) => {
+      const unread = state.unread[conv.id] || 0;
+      return `<button class="conv ${state.activeConv?.id === conv.id ? 'is-active' : ''}" data-conv="${conv.id}">
+        ${avatarHTML(conv.partner)}
+        <span class="conv-main">
+          <span class="conv-top"><strong>${esc(conv.partner.nickname)}</strong><time>${shortTime(conv.updatedAt)}</time></span>
+          <span class="conv-last">${esc(previewText(conv.last))}</span>
+        </span>
+        ${conv.online ? '<span class="online-dot"></span>' : ''}
+        ${unread ? `<span class="badge">${unread > 9 ? '9+' : unread}</span>` : ''}
+      </button>`;
+    })
+    .join('');
+  updateChatCount();
+}
+
+function updateChatCount() {
+  const total = Object.values(state.unread).reduce((sum, n) => sum + n, 0);
+  for (const el of [$('#chatCount'), $('#chatCountMobile')]) {
+    if (!el) continue;
+    el.hidden = total === 0;
+    el.textContent = total > 9 ? '9+' : String(total);
+  }
+}
+
+function paintThreadHeader() {
+  const conv = state.activeConv;
+  if (!conv) return;
+  paintAvatar($('#threadAvatar'), conv.partner);
+  $('#threadName').textContent = conv.partner.nickname;
+  const status = $('#threadStatus');
+  status.textContent = conv.online ? 'Online' : 'Offline';
+  status.classList.toggle('online', Boolean(conv.online));
+}
+
+function openConversation(convId) {
+  const conv = state.conversations.find((c) => c.id === convId);
+  if (!conv) return;
+  state.activeConv = conv;
+  state.unread[convId] = 0;
+  $('#chatsLayout').classList.add('thread-open');
+  $('#threadEmpty').hidden = true;
+  $('#threadBody').hidden = false;
+  $('#typingRow').hidden = true;
+  paintThreadHeader();
+  renderConversations();
+
+  const cached = state.messages[convId];
+  if (cached) renderThread();
+  else $('#messages').innerHTML = '<p class="hint" style="text-align:center;padding:1rem">Loading messages…</p>';
+
+  state.socket.emit('dm:history', { conversationId: convId }, (res) => {
+    if (res?.error) return toast(res.error, 'bad');
+    state.messages[convId] = res.messages || [];
+    renderThread();
+  });
+  $('#messageInput').focus();
+}
+
+function renderThread() {
+  const conv = state.activeConv;
+  if (!conv) return;
+  const messages = state.messages[conv.id] || [];
+  const box = $('#messages');
+  if (!messages.length) {
+    box.innerHTML = '<p class="hint" style="text-align:center;padding:1rem">No messages yet. Say hi 👋</p>';
+    return;
+  }
+  box.innerHTML = messages
+    .map((m) => {
+      const mine = m.from === state.user.id;
+      const side = mine ? 'mine' : 'theirs';
+      if (m.kind === 'call') {
+        return `<div class="msg system"><div class="bubble">📞 ${esc(m.text || 'Voice call')}</div></div>`;
+      }
+      if (m.kind === 'image') {
+        return `<div class="msg ${side}"><div class="bubble media"><img src="${esc(m.url)}" alt="Photo from ${esc(conv.partner.nickname)}" loading="lazy"></div><span class="msg-time">${clockTime(m.at)}</span></div>`;
+      }
+      if (m.kind === 'video') {
+        return `<div class="msg ${side}"><div class="bubble media"><video src="${esc(m.url)}" controls playsinline preload="metadata"></video></div><span class="msg-time">${clockTime(m.at)}</span></div>`;
+      }
+      return `<div class="msg ${side}"><div class="bubble">${esc(m.text)}</div><span class="msg-time">${clockTime(m.at)}</span></div>`;
+    })
+    .join('');
+  box.scrollTop = box.scrollHeight;
+}
+
+function openChatsMobile() {
+  $('#chatsLayout').classList.add('thread-open');
+}
+
+function upsertConversation(conv) {
+  const existing = state.conversations.find((c) => c.id === conv.id);
+  if (existing) Object.assign(existing, conv);
+  else state.conversations.push(conv);
+  sortConversations();
+  renderConversations();
+}
+
+function sendChat(extra) {
+  const conv = state.activeConv;
+  if (!conv) return;
+  state.socket.emit('dm:send', { conversationId: conv.id, ...extra }, (res) => {
+    if (res?.error) toast(res.error, 'bad');
+  });
+}
+
+async function uploadFile(file) {
+  const limit = 25 * 1024 * 1024;
+  if (file.size > limit) throw new Error('Files must be 25 MB or smaller.');
+  const type = file.type || 'application/octet-stream';
+  const res = await fetch('/api/upload', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${state.token}`, 'X-File-Type': type },
+    body: file,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'Upload failed.');
+  return data;
+}
+
+/* ------------------------------------------------------------------- call */
+
+function clearCallTimers() {
+  clearInterval(state.callTicker);
+  state.callTicker = null;
+  clearTimeout(state.ringTimer);
+  state.ringTimer = null;
+}
+
+function renderCall() {
+  const call = state.call;
+  const layer = $('#callLayer');
+  if (!call) {
+    layer.hidden = true;
+    const audio = $('#callAudio');
+    audio.srcObject = null;
+    clearCallTimers();
+    return;
+  }
+  layer.hidden = false;
+  paintAvatar($('#callAvatar'), call.partner);
+  $('#callName').textContent = call.partner.nickname;
+  $('#callAvatar').classList.toggle('connected', call.state === 'active');
+
+  let status = 'Connecting…';
+  if (call.state === 'incoming') status = call.video ? 'Incoming video call…' : 'Incoming voice call…';
+  else if (call.state === 'ringing') status = `Calling ${call.partner.nickname}…`;
+  else if (call.state === 'connecting') status = 'Connecting…';
+  else if (call.state === 'active') {
+    status = call.connectedAt ? formatDuration(Date.now() - call.connectedAt) : 'Connected';
+  }
+  $('#callStatus').textContent = status;
+
+  const actions = [];
+  if (call.state === 'incoming') {
+    actions.push(`<button class="btn danger" data-action="decline">${icons.phoneOff} Decline</button>`);
+    actions.push(`<button class="btn primary" data-action="accept">${icons.phone} Accept</button>`);
+  } else if (call.state === 'ringing') {
+    actions.push(`<button class="btn danger" data-action="cancel">${icons.phoneOff} Cancel</button>`);
+  } else {
+    actions.push(`<button class="btn dark" data-action="mute">${state.callMuted ? icons.micOff : icons.mic} ${state.callMuted ? 'Unmute' : 'Mute'}</button>`);
+    actions.push(`<button class="btn danger" data-action="end">${icons.phoneOff} End</button>`);
+  }
+  $('#callActions').innerHTML = actions.join('');
+}
+
+function createCallLink(offerer) {
+  const call = state.call;
+  if (!call) return null;
+  const callId = call.id;
+  const link = new PeerLink({
+    initiator: offerer,
+    onSignal: (data) => state.socket.emit('rtc:signal', { callId, data }),
+    onStream: (stream) => {
+      const audio = $('#callAudio');
+      audio.srcObject = stream;
+      audio.play().catch(() => {});
+    },
+    onState: (connectionState) => {
+      if (connectionState === 'connected' && state.call && state.call.id === callId) {
+        state.call.connectedAt = state.call.connectedAt || Date.now();
+        renderCall();
+      }
+    },
+  });
+  if (state.callStream) link.addStream(state.callStream);
+  state.callLink = link;
+  for (const data of state.pendingCallSignals.splice(0)) link.handle(data);
+  return link;
+}
+
+async function startCall(partner) {
+  if (!partner) return;
+  state.socket.emit('call:invite', { toUserId: partner.id, video: false }, (res) => {
+    if (res?.error) return toast(res.error, 'bad');
+    state.call = {
+      id: res.callId,
+      partner,
+      state: 'ringing',
+      conversationId: state.activeConv?.id || null,
+    };
+    renderCall();
+    clearTimeout(state.ringTimer);
+    state.ringTimer = setTimeout(() => {
+      if (state.call && state.call.state === 'ringing') {
+        toast('No answer.', 'bad');
+        endCall();
+      }
+    }, 35000);
+  });
+}
+
+async function acceptCall() {
+  const call = state.call;
+  if (!call) return;
+  call.state = 'connecting';
+  renderCall();
+  state.callStream = await getMedia({ video: false, audio: true });
+  state.callMuted = false;
+  createCallLink(false);
+  state.socket.emit('call:accept', { callId: call.id }, (res) => {
+    if (res?.error) {
+      toast(res.error, 'bad');
+      endCall({ remote: true });
+    }
+  });
+}
+
+function logCall(call) {
+  if (!call.conversationId) return;
+  const seconds = call.connectedAt ? (Date.now() - call.connectedAt) / 1000 : 0;
+  if (seconds < 1) return;
+  state.socket.emit('dm:send', {
+    conversationId: call.conversationId,
+    kind: 'call',
+    text: `Voice call · ${formatDuration(Date.now() - call.connectedAt)}`,
+  });
+}
+
+function endCall({ remote = false } = {}) {
+  const call = state.call;
+  if (!call) return;
+  if (!remote) {
+    if (call.state === 'incoming') state.socket.emit('call:decline', { callId: call.id });
+    else state.socket.emit('call:end', { callId: call.id });
+  }
+  if (call.connectedAt) logCall(call);
+  cleanupCall();
+}
+
+function cleanupCall() {
+  clearCallTimers();
+  if (state.callLink) {
+    state.callLink.close();
+    state.callLink = null;
+  }
+  if (state.callStream) {
+    for (const track of state.callStream.getTracks()) track.stop();
+    state.callStream = null;
+  }
+  state.pendingCallSignals = [];
+  state.callMuted = false;
+  state.call = null;
+  renderCall();
+}
+
+/* ----------------------------------------------------------------- report */
+
+function openReport(user) {
+  if (!user) return;
+  state.reportTarget = user;
+  $('#reportName').textContent = user.nickname;
+  $('#reportReason').value = '';
+  $('#reportDetails').value = '';
+  $('#reportErr').textContent = '';
+  $('#reportModal').hidden = false;
+  $('#reportReason').focus();
+}
+
+function closeReport() {
+  $('#reportModal').hidden = true;
+  state.reportTarget = null;
+}
+
+$('#reportCancel').addEventListener('click', closeReport);
+$('#reportModal').addEventListener('click', (e) => {
+  if (e.target === $('#reportModal')) closeReport();
+});
+
+$('#reportForm').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const target = state.reportTarget;
+  if (!target) return;
+  const reason = $('#reportReason').value;
+  if (!reason) return ($('#reportErr').textContent = 'Choose a reason for the report.');
+  const btn = $('#reportSubmit');
+  btn.disabled = true;
+  state.socket.emit('report:create', {
+    targetId: target.id,
+    reason,
+    details: $('#reportDetails').value.trim(),
+  }, (res) => {
+    btn.disabled = false;
+    if (res?.error) return ($('#reportErr').textContent = res.error);
+    closeReport();
+    toast(`Report sent. Thanks — ${target.nickname} will not be told.`);
+  });
+});
+
+/* ------------------------------------------------------------------ views */
+
+function setView(view) {
+  state.view = view;
+  for (const section of $$('.view')) section.hidden = section.id !== `view-${view}`;
+  for (const tab of $$('.tab')) tab.classList.toggle('is-active', tab.dataset.view === view);
+  if (view === 'chats') {
+    renderConversations();
+    if (!state.activeConv) $('#threadEmpty').hidden = false;
+  }
+  if (view === 'profile') renderProfile();
+  if (view === 'meet') renderMeet();
+}
+
+function renderProfile() {
+  const user = state.user;
+  if (!user) return;
+  paintAvatar($('#profileAvatar'), user);
+  $('#profileName').textContent = user.nickname;
+  $('#profileAge').textContent = `${user.age} years old`;
+  $('#profileAbout').textContent = user.about || 'No bio yet — add one below.';
+  $('#statChats').textContent = String(state.conversations.length);
+  $('#statJoined').textContent = new Date(user.joinedAt).toLocaleDateString([], { month: 'short', year: 'numeric' });
+  $('#editNickname').value = user.nickname;
+  $('#editAbout').value = user.about || '';
+  $('#profileErr').textContent = '';
+}
+
+function renderMeChip() {
+  const user = state.user;
+  if (!user) return;
+  $('#meChip').innerHTML = `${avatarHTML(user)}<div class="meta">
+    <div class="name">${esc(user.nickname)}</div>
+    <div class="age">18+ verified</div>
+  </div>`;
+}
+
+function enterApp() {
+  $('#gate').hidden = true;
+  $('#shell').hidden = false;
+  renderMeChip();
+  renderMeet();
+  renderConversations();
+  setView(state.view || 'meet');
+}
+
+/* ---------------------------------------------------------------- socket */
+
+function connect() {
+  if (state.socket) {
+    state.socket.removeAllListeners();
+    state.socket.disconnect();
+  }
+  const socket = io({ auth: { token: state.token } });
+  state.socket = socket;
+
+  socket.on('connect_error', (err) => {
+    if (/unauthorized/i.test(err.message || '')) return signOut();
+    toast('Connecting…', 'bad');
+  });
+
+  socket.on('disconnect', () => {
+    clearInterval(state.searchTicker);
+    if (state.room) teardownRoom();
+    state.queueing = false;
+    renderMeet();
+  });
+
+  socket.on('session:ready', (payload) => {
+    state.user = payload.user;
+    state.conversations = payload.conversations || [];
+    sortConversations();
+    enterApp();
+  });
+
+  socket.on('session:invalid', () => signOut());
+
+  socket.on('queue:searching', () => {
+    if (!state.room) {
+      state.queueing = true;
+      state.searchStartedAt = state.searchStartedAt || Date.now();
+      renderMeet();
+    }
+  });
+
+  socket.on('queue:left', () => {
+    state.queueing = false;
+    if (!state.room) renderMeet();
+  });
+
+  socket.on('match:found', (payload) => {
+    handleMatch(payload).catch((err) => {
+      console.warn(err);
+      toast('Could not start the video — you can still chat.', 'bad');
+    });
+  });
+
+  socket.on('room:ended', ({ reason }) => {
+    const requeue = reason === 'next' || reason === 'partner-next';
+    const hadRoom = Boolean(state.room);
+    state.queueing = requeue;
+    if (hadRoom) teardownRoom({ keepMedia: requeue });
+    if (reason === 'partner-left') toast('They left the call.', 'bad');
+    else if (reason === 'partner-next') toast('They moved on — finding someone new…');
+    renderMeet();
+  });
+
+  socket.on('rtc:signal', ({ roomId, callId, data }) => {
+    if (roomId) {
+      if (state.link) state.link.handle(data);
+      else state.pendingRoomSignals.push(data);
+      return;
+    }
+    if (callId) {
+      if (state.callLink) state.callLink.handle(data);
+      else state.pendingCallSignals.push(data);
+    }
+  });
+
+  socket.on('conversation:new', (conv) => {
+    if (!conv?.partner || conv.partner.id === state.user.id) return;
+    upsertConversation({ ...conv, last: conv.last || state.messages[conv.id]?.slice(-1)[0] || null });
+  });
+
+  socket.on('dm:new', ({ message, conversationId }) => {
+    const conv = state.conversations.find((c) => c.id === conversationId);
+    if (conv) {
+      conv.last = message;
+      conv.updatedAt = message.at;
+    }
+    const list = state.messages[conversationId] || (state.messages[conversationId] = []);
+    if (!list.some((m) => m.id === message.id)) list.push(message);
+
+    sortConversations();
+    const isActive = state.activeConv?.id === conversationId;
+    if (isActive) {
+      renderThread();
+      $('#typingRow').hidden = true;
+    } else if (message.from !== state.user.id) {
+      state.unread[conversationId] = (state.unread[conversationId] || 0) + 1;
+    }
+    renderConversations();
+    updateChatCount();
+  });
+
+  socket.on('dm:typing', ({ conversationId }) => {
+    if (state.activeConv?.id !== conversationId) return;
+    const row = $('#typingRow');
+    row.hidden = false;
+    row.textContent = `${state.activeConv.partner.nickname} is typing…`;
+    clearTimeout(state.typingTimer);
+    state.typingTimer = setTimeout(() => { row.hidden = true; }, 2600);
+  });
+
+  socket.on('presence', ({ userId, online }) => {
+    const conv = state.conversations.find((c) => c.partner?.id === userId);
+    if (!conv) return;
+    conv.online = online;
+    if (state.activeConv?.id === conv.id) paintThreadHeader();
+    renderConversations();
+  });
+
+  socket.on('call:incoming', ({ callId, from, video }) => {
+    if (state.call) {
+      socket.emit('call:decline', { callId });
+      return;
+    }
+    state.call = { id: callId, partner: from, state: 'incoming', video, conversationId: state.activeConv?.id || null };
+    renderCall();
+  });
+
+  socket.on('call:accepted', async ({ callId, offerer, partner }) => {
+    if (!state.call || state.call.id !== callId) return;
+    state.call.state = 'active';
+    state.call.connectedAt = Date.now();
+    if (partner) state.call.partner = partner;
+    renderCall();
+    clearTimeout(state.ringTimer);
+    clearInterval(state.callTicker);
+    state.callTicker = setInterval(() => {
+      if (state.call?.state === 'active') renderCall();
+    }, 1000);
+
+    if (offerer === state.user.id) {
+      if (!state.callStream) state.callStream = await getMedia({ video: false, audio: true });
+      createCallLink(true);
+      await state.callLink?.start();
+    } else if (!state.callLink) {
+      createCallLink(false);
+    }
+  });
+
+  socket.on('call:ended', ({ reason }) => {
+    if (!state.call) return;
+    if (reason === 'declined') toast('Call declined.', 'bad');
+    else if (reason === 'cancelled') toast('Call cancelled.');
+    else if (reason === 'partner-left') toast('They left the call.', 'bad');
+    endCall({ remote: true });
+  });
+}
+
+/* ------------------------------------------------------------------- init */
+
+function signOut() {
+  sessionStorage.removeItem(TOKEN_KEY);
+  state.token = null;
+  if (state.socket) {
+    state.socket.removeAllListeners();
+    state.socket.disconnect();
+    state.socket = null;
+  }
+  cleanupCall();
+  stopLocalMedia();
+  window.location.reload();
+}
+
+function wireUI() {
+  $('#micBtn').innerHTML = icons.mic;
+  $('#camBtn').innerHTML = icons.cam;
+  $('#addBtn').innerHTML = icons.userPlus;
+  $('#reportBtn').innerHTML = icons.flag;
+  $('#callBtn').innerHTML = icons.phone;
+  $('#threadReport').innerHTML = icons.flag;
+  $('#attachImage').innerHTML = icons.image;
+  $('#attachVideo').innerHTML = icons.video;
+
+  $('#startBtn').addEventListener('click', startSearch);
+  $('#cancelSearch').addEventListener('click', cancelSearch);
+
+  $('#nextBtn').addEventListener('click', () => {
+    if (state.socket?.connected) state.socket.emit('room:next');
+  });
+
+  $('#stopBtn').addEventListener('click', () => {
+    state.socket?.emit('room:leave');
+    state.queueing = false;
+    teardownRoom();
+  });
+
+  $('#micBtn').addEventListener('click', () => {
+    state.micOn = !state.micOn;
+    if (state.localStream) {
+      for (const track of state.localStream.getAudioTracks()) track.enabled = state.micOn;
+    }
+    syncMediaButtons();
+  });
+
+  $('#camBtn').addEventListener('click', () => {
+    state.camOn = !state.camOn;
+    if (state.localStream) {
+      for (const track of state.localStream.getVideoTracks()) track.enabled = state.camOn;
+    }
+    paintLocalVideo();
+  });
+
+  $('#addBtn').addEventListener('click', () => {
+    const partner = state.room?.partner;
+    if (!partner) return;
+    state.socket.emit('chat:add', { targetId: partner.id }, (res) => {
+      if (res?.error) return toast(res.error, 'bad');
+      state.addedIds.add(partner.id);
+      upsertConversation(res.conversation);
+      renderMeet();
+      toast(`${partner.nickname} added to your chats.`);
+    });
+  });
+
+  $('#reportBtn').addEventListener('click', () => openReport(state.room?.partner));
+  $('#threadReport').addEventListener('click', () => openReport(state.activeConv?.partner));
+
+  $('#remoteVideo').addEventListener('click', () => {
+    $('#remoteVideo').play().catch(() => {});
+  });
+
+  $('#callBtn').addEventListener('click', () => {
+    if (!state.activeConv) return;
+    if (state.call) return toast('You are already on a call.', 'bad');
+    startCall(state.activeConv.partner);
+  });
+
+  $('#callActions').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-action]');
+    if (!btn) return;
+    const action = btn.dataset.action;
+    if (action === 'accept') acceptCall();
+    else if (action === 'decline' || action === 'cancel' || action === 'end') endCall();
+    else if (action === 'mute') {
+      state.callMuted = !state.callMuted;
+      if (state.callStream) {
+        for (const track of state.callStream.getAudioTracks()) track.enabled = !state.callMuted;
+      }
+      renderCall();
+    }
+  });
+
+  for (const tab of $$('.tab')) {
+    tab.addEventListener('click', () => setView(tab.dataset.view));
+  }
+
+  $('#conversationList').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-conv]');
+    if (!btn) return;
+    openConversation(btn.dataset.conv);
+    if (window.innerWidth <= 900) openChatsMobile();
+  });
+
+  $('#threadBack').addEventListener('click', () => {
+    $('#chatsLayout').classList.remove('thread-open');
+    state.activeConv = null;
+    $('#threadBody').hidden = true;
+    $('#threadEmpty').hidden = false;
+    renderConversations();
+  });
+
+  $('#composer').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const input = $('#messageInput');
+    const text = input.value.trim();
+    if (!text) return;
+    input.value = '';
+    sendChat({ kind: 'text', text });
+    $('#typingRow').hidden = true;
+  });
+
+  $('#messageInput').addEventListener('input', () => {
+    if (!state.activeConv) return;
+    const now = Date.now();
+    if (now - (state.lastTypingAt || 0) < 1500) return;
+    state.lastTypingAt = now;
+    state.socket.emit('dm:typing', { conversationId: state.activeConv.id });
+  });
+
+  $('#attachImage').addEventListener('click', () => $('#fileImage').click());
+  $('#attachVideo').addEventListener('click', () => $('#fileVideo').click());
+
+  $('#fileImage').addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      toast('Uploading image…');
+      const data = await uploadFile(file);
+      sendChat({ kind: 'image', url: data.url, mime: data.mime });
+    } catch (err) {
+      toast(err.message, 'bad');
+    }
+  });
+
+  $('#fileVideo').addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      toast('Uploading video…');
+      const data = await uploadFile(file);
+      sendChat({ kind: 'video', url: data.url, mime: data.mime });
+    } catch (err) {
+      toast(err.message, 'bad');
+    }
+  });
+
+  $('#profileForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const nickname = $('#editNickname').value.trim();
+    const about = $('#editAbout').value.trim();
+    if (nickname.length < 2) return ($('#profileErr').textContent = 'Nickname must be at least 2 characters.');
+    try {
+      const res = await fetch('/api/profile', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` },
+        body: JSON.stringify({ nickname, about }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) return ($('#profileErr').textContent = data.error || 'Could not save.');
+      state.user = { ...state.user, ...data.user };
+      renderProfile();
+      renderMeChip();
+      renderMeet();
+      toast('Profile updated.');
+    } catch {
+      $('#profileErr').textContent = 'Network error — try again.';
+    }
+  });
+
+  $('#signOutBtn').addEventListener('click', signOut);
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'ArrowRight' || state.view !== 'meet' || !state.room) return;
+    const tag = document.activeElement?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+    $('#nextBtn').click();
+  });
+
+  window.addEventListener('beforeunload', () => {
+    if (state.room) state.socket?.emit('room:leave');
+  });
+}
+
+wireUI();
+
+if (state.token) {
+  connect();
+} else {
+  $('#gate').hidden = false;
+  $('#shell').hidden = true;
+}
