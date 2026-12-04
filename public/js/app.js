@@ -855,7 +855,7 @@ function renderAccounts() {
     <p class="hint">Connect your Gmail: we send one confirmation link, you open it, and this device stays signed in.</p>
     <label class="field"><span>Gmail address</span><input id="accountEmail" type="email" inputmode="email" autocomplete="email" placeholder="you@gmail.com"></label>
     <button class="btn dark" type="button" id="accountEmailBtn">Send confirmation link</button>
-    ${state.config.emailReady ? '' : '<p class="fine">Email confirmation needs RESEND_API_KEY set in the server environment.</p>'}`;
+    ${state.config.emailReady ? '' : '<p class="fine">Email confirmation needs MAILJET_API_KEY and MAILJET_SECRET_KEY (or RESEND_API_KEY) set in the server environment.</p>'}`;
   $('#accountEmailBtn').addEventListener('click', () => startEmailLink($('#accountEmail').value));
 }
 
@@ -1483,6 +1483,7 @@ wireUI();
     const res = await fetch('/api/config');
     const data = await res.json().catch(() => ({}));
     state.config.emailReady = Boolean(data.emailReady);
+    state.config.emailProvider = String(data.emailProvider || '');
   } catch { /* offline */ }
 
   if (await confirmFromUrl()) return;

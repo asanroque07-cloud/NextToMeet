@@ -11,6 +11,10 @@ services:
         value: "22"
       - key: NODE_ENV
         value: production
+      - key: MAILJET_API_KEY
+        sync: false
+      - key: MAILJET_SECRET_KEY
+        sync: false
       - key: RESEND_API_KEY
         sync: false
       - key: EMAIL_FROM

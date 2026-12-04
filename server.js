@@ -82,12 +82,61 @@ function ageFromBirthdate(value) {
 }
 
 const RESEND_API_KEY = String(process.env.RESEND_API_KEY || '').trim();
+const MAILJET_API_KEY = String(process.env.MAILJET_API_KEY || '').trim();
+const MAILJET_SECRET_KEY = String(process.env.MAILJET_SECRET_KEY || '').trim();
 const EMAIL_FROM = String(process.env.EMAIL_FROM || 'Next To Meet <onboarding@resend.dev>').trim();
 const LINK_TTL_MS = 30 * 60 * 1000;
 const emailHits = new Map();
 
+// Mailjet wins when both are present: it can send from a single validated address
+// (no domain needed), which is what most people starting out want.
+const EMAIL_PROVIDER = MAILJET_API_KEY && MAILJET_SECRET_KEY
+  ? 'mailjet'
+  : RESEND_API_KEY
+    ? 'resend'
+    : '';
+
 function emailConfigured() {
-  return Boolean(RESEND_API_KEY);
+  return Boolean(EMAIL_PROVIDER);
+}
+
+function parseSender(value) {
+  const m = String(value).match(/^\s*(.*?)\s*<([^>]+)>\s*$/);
+  if (m) return { name: m[1] || 'Next To Meet', email: m[2].trim() };
+  return { name: 'Next To Meet', email: String(value).trim() };
+}
+
+async function sendWithMailjet({ to, subject, html, text }) {
+  const sender = parseSender(EMAIL_FROM);
+  const auth = Buffer.from(`${MAILJET_API_KEY}:${MAILJET_SECRET_KEY}`).toString('base64');
+  const res = await fetch('https://api.mailjet.com/v3.1/send', {
+    method: 'POST',
+    headers: {
+      Authorization: `Basic ${auth}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      Messages: [{
+        From: { Email: sender.email, Name: sender.name },
+        To: [{ Email: to }],
+        Subject: subject,
+        TextPart: text,
+        HTMLPart: html,
+      }],
+    }),
+  });
+  if (!res.ok) {
+    const detail = await res.text().catch(() => '');
+    if (res.status === 401) {
+      console.warn('Mailjet auth failed — check MAILJET_API_KEY and MAILJET_SECRET_KEY');
+    } else if (res.status === 400) {
+      console.warn('Mailjet rejected the message — EMAIL_FROM must be a sender address validated in Mailjet:', detail.slice(0, 300));
+    } else {
+      console.warn('Mailjet send failed', res.status, detail.slice(0, 300));
+    }
+    return false;
+  }
+  return true;
 }
 
 function normalizeEmail(value) {
@@ -125,6 +174,8 @@ async function sendConfirmationEmail({ to, link }) {
       </div>
     </div>`;
   try {
+    if (EMAIL_PROVIDER === 'mailjet') return await sendWithMailjet({ to, subject, html, text });
+
     const res = await fetch('https://api.resend.com/emails', {
       method: 'POST',
       headers: {
@@ -140,7 +191,7 @@ async function sendConfirmationEmail({ to, link }) {
     }
     return true;
   } catch (err) {
-    console.warn('Resend send error', err.message);
+    console.warn('Email send error', err.message);
     return false;
   }
 }
@@ -366,7 +417,10 @@ app.post('/api/upload', express.raw({ type: () => true, limit: '30mb' }), (req, 
   res.json({ url: `/uploads/${name}`, mime, size: body.length });
 });
 
-app.get('/api/config', (_req, res) => res.json({ emailReady: emailConfigured() }));
+app.get('/api/config', (_req, res) => res.json({
+  emailReady: emailConfigured(),
+  emailProvider: EMAIL_PROVIDER,
+}));
 
 app.get('/api/health', (_req, res) => res.json({ ok: true, users: Object.keys(db.users).length }));
 
