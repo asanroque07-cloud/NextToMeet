@@ -74,9 +74,11 @@ async function supa(pathname, { method = 'GET', body, prefer } = {}) {
   if (!supabaseConfigured()) return null;
   const headers = {
     apikey: SUPABASE_KEY,
-    Authorization: `Bearer ${SUPABASE_KEY}`,
     'Content-Type': 'application/json',
   };
+  // Legacy service_role keys are JWTs and also go on Authorization. The newer
+  // sb_secret_... keys are opaque and are only valid on the apikey header.
+  if (SUPABASE_KEY.startsWith('eyJ')) headers.Authorization = `Bearer ${SUPABASE_KEY}`;
   if (prefer) headers.Prefer = prefer;
   try {
     const res = await fetch(`${SUPABASE_URL}/rest/v1/${pathname}`, {
