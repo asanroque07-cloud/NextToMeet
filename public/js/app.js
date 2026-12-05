@@ -58,7 +58,7 @@ const state = {
   friends: new Set(),
   friendRequests: [],
   friendSent: new Set(),
-  config: { emailReady: false, emailProvider: '' },
+  config: { emailReady: false, emailProvider: '', emailFrom: '' },
   pendingEmail: '',
   pendingCallSignals: [],
   ringTimer: null,
@@ -838,17 +838,57 @@ function closeFriends() {
 
 /* ------------------------------------------------------------------- auth */
 
-function saveSession(token, user) {
+// "Remember me" decides where the token lives: localStorage survives closing
+// the browser, sessionStorage ends with the tab session.
+function saveSession(token, user, remember = true) {
   state.token = token;
   state.user = user;
-  sessionStorage.setItem(TOKEN_KEY, token);
-  try { localStorage.setItem(REMEMBER_KEY, token); } catch { /* storage blocked */ }
+  try {
+    if (remember) {
+      localStorage.setItem(REMEMBER_KEY, token);
+      sessionStorage.removeItem(TOKEN_KEY);
+    } else {
+      sessionStorage.setItem(TOKEN_KEY, token);
+      localStorage.removeItem(REMEMBER_KEY);
+    }
+  } catch {
+    sessionStorage.setItem(TOKEN_KEY, token);
+  }
+  rememberAccount(user);
 }
 
 function clearSession() {
   state.token = null;
   sessionStorage.removeItem(TOKEN_KEY);
   try { localStorage.removeItem(REMEMBER_KEY); } catch { /* storage blocked */ }
+}
+
+// Accounts used on this device, newest first, so "Change account" can offer a
+// one-tap switch back without keeping any credentials.
+const ACCOUNTS_KEY = 'ntm.accounts';
+
+function savedAccounts() {
+  try {
+    const list = JSON.parse(localStorage.getItem(ACCOUNTS_KEY) || '[]');
+    return Array.isArray(list) ? list.filter((a) => a && a.email) : [];
+  } catch { return []; }
+}
+
+function rememberAccount(user) {
+  if (!user?.email) return;
+  try {
+    const rest = savedAccounts().filter((a) => a.email !== user.email);
+    localStorage.setItem(ACCOUNTS_KEY, JSON.stringify([{
+      email: user.email,
+      nickname: user.nickname || '',
+    }, ...rest].slice(0, 3)));
+  } catch { /* storage blocked */ }
+}
+
+// Sign out here and land on the log-in screen with the chosen Gmail filled in.
+function changeAccount(email) {
+  try { localStorage.setItem('ntm.prefill', email || ''); } catch { /* storage blocked */ }
+  signOut();
 }
 
 function setAuthTab(tab) {
@@ -860,8 +900,24 @@ function setAuthTab(tab) {
   login.hidden = tab !== 'login';
   signup.hidden = tab !== 'signup';
   if (verify) verify.hidden = true;
+  const reset = $('#resetForm');
+  if (reset) reset.hidden = true;
   authError('#loginErr', '');
   authError('#gateErr', '');
+}
+
+function showResetForm() {
+  $('#loginForm').hidden = true;
+  $('#signupForm').hidden = true;
+  $('#verifyForm').hidden = true;
+  const form = $('#resetForm');
+  form.hidden = false;
+  const typed = $('#loginEmail').value.trim();
+  if (typed && !$('#resetEmail').value) $('#resetEmail').value = typed;
+  $('#resetHint').textContent = 'Enter your Gmail and we will email you a 6-digit code to set a new password.';
+  $('#resetFine').textContent = spamHint('Your other devices are signed out once the password changes.');
+  authError('#resetErr', '');
+  $('#resetEmail').focus();
 }
 
 function showGate() {
@@ -880,6 +936,38 @@ function authError(sel, message) {
 function mailProblem(data) {
   const base = data?.error || 'The code email could not be sent.';
   return data?.detail ? `${base} (${data.detail})` : base;
+}
+
+// The code is sent from a personal Gmail that the recipient has never written
+// to, which Gmail often files as spam. Saying exactly what to do about it is
+// the only thing the app can do from this side.
+function spamHint(tail = '') {
+  const from = state.config.emailFrom;
+  const who = from ? `add ${from} to your Contacts` : 'add the sender to your Contacts';
+  return `Nothing in your inbox? Check Spam and Promotions. If the code is there, open it and tap Report not spam, then ${who} — Gmail puts later codes in your inbox. ${tail}`.trim();
+}
+
+// Keeps a resend button honest about the server's 45-second cooldown.
+const cooldownTimers = new Map();
+
+function startCooldown(btn, label, seconds = 45) {
+  if (!btn) return;
+  clearInterval(cooldownTimers.get(btn));
+  let left = seconds;
+  btn.disabled = true;
+  btn.textContent = `${label} in ${left}s`;
+  const timer = setInterval(() => {
+    left -= 1;
+    if (left <= 0) {
+      clearInterval(timer);
+      cooldownTimers.delete(btn);
+      btn.disabled = false;
+      btn.textContent = label;
+      return;
+    }
+    btn.textContent = `${label} in ${left}s`;
+  }, 1000);
+  cooldownTimers.set(btn, timer);
 }
 
 async function postJson(url, body, token) {
@@ -908,7 +996,7 @@ async function submitLogin(event) {
       password: $('#loginPassword').value,
     });
     if (!ok) return authError('#loginErr', data.error || 'Could not log in.');
-    saveSession(data.token, data.user);
+    saveSession(data.token, data.user, $('#loginRemember')?.checked !== false);
     connect();
   } catch {
     authError('#loginErr', 'Network error — try again.');
@@ -956,7 +1044,10 @@ function openCodeStep(email) {
   $('#signupForm').hidden = true;
   $('#verifyForm').hidden = false;
   $('#verifyHint').textContent = `We emailed a 6-digit code to ${email}. Enter it below to finish.`;
+  const fine = $('#verifyFine');
+  if (fine) fine.textContent = spamHint('It can take a minute to arrive.');
   authError('#verifyErr', '');
+  setTimeout(() => startCooldown($('#verifyResend'), "Didn't get it? Send a new code"), 1);
   const code = $('#verifyCode');
   code.value = '';
   code.focus();
@@ -973,7 +1064,7 @@ async function submitCode(event) {
   try {
     const { ok, data } = await postJson('/api/auth/verify', { email: state.pendingEmail, code });
     if (!ok) return authError('#verifyErr', data.error || 'That code did not work.');
-    saveSession(data.token, data.user);
+    saveSession(data.token, data.user, true);
     toast(`Welcome, ${data.user.nickname}.`);
     connect();
   } catch {
@@ -988,18 +1079,79 @@ async function resendCode() {
   if (!state.pendingEmail) return setAuthTab('signup');
   authError('#verifyErr', '');
   const btn = $('#verifyResend');
+  const label = "Didn't get it? Send a new code";
   btn.disabled = true;
   btn.textContent = 'Sending…';
   try {
     const { ok, data } = await postJson('/api/auth/resend', { email: state.pendingEmail });
-    if (!ok) return authError('#verifyErr', mailProblem(data));
+    if (!ok) {
+      btn.disabled = false;
+      btn.textContent = label;
+      return authError('#verifyErr', mailProblem(data));
+    }
     $('#verifyHint').textContent = `A new 6-digit code is on its way to ${state.pendingEmail}. Check Spam and Promotions too.`;
     toast('New code sent — give it a minute.');
+    startCooldown(btn, label);
   } catch {
+    btn.disabled = false;
+    btn.textContent = label;
     authError('#verifyErr', 'Network error — try again.');
+  }
+}
+
+/* --------------------------------------------------- forgot password */
+
+async function sendResetCode() {
+  authError('#resetErr', '');
+  const email = ($('#resetEmail').value || '').trim();
+  if (!email) return authError('#resetErr', 'Enter the Gmail on your account.');
+  const btn = $('#resetSend');
+  const label = 'Send me a code';
+  btn.disabled = true;
+  btn.textContent = 'Sending…';
+  try {
+    const { ok, data } = await postJson('/api/auth/forgot', { email });
+    if (!ok) {
+      btn.disabled = false;
+      btn.textContent = label;
+      return authError('#resetErr', mailProblem(data));
+    }
+    $('#resetHint').textContent = `If ${email} has an account here, a 6-digit code is on its way. Enter it below with a new password.`;
+    toast('Code sent — check your inbox and Spam.');
+    startCooldown(btn, label);
+    $('#resetCode').focus();
+  } catch {
+    btn.disabled = false;
+    btn.textContent = label;
+    authError('#resetErr', 'Network error — try again.');
+  }
+}
+
+async function submitReset(event) {
+  event.preventDefault();
+  authError('#resetErr', '');
+  const email = $('#resetEmail').value.trim();
+  const code = $('#resetCode').value.replace(/\D/g, '');
+  const password = $('#resetPassword').value;
+  const confirm = $('#resetConfirm').value;
+  if (!email) return authError('#resetErr', 'Enter the Gmail on your account.');
+  if (code.length !== 6) return authError('#resetErr', 'Enter the 6-digit code from the email.');
+  if (password.length < 8) return authError('#resetErr', 'Use a password with at least 8 characters.');
+  if (password !== confirm) return authError('#resetErr', 'The two passwords do not match.');
+  const btn = $('#resetBtn');
+  btn.disabled = true;
+  btn.textContent = 'Saving…';
+  try {
+    const { ok, data } = await postJson('/api/auth/reset', { email, code, password, confirmPassword: confirm });
+    if (!ok) return authError('#resetErr', data.error || 'Could not set the new password.');
+    saveSession(data.token, data.user, $('#loginRemember')?.checked !== false);
+    toast(`Password changed. Welcome back, ${data.user.nickname}.`);
+    connect();
+  } catch {
+    authError('#resetErr', 'Network error — try again.');
   } finally {
     btn.disabled = false;
-    btn.textContent = "Didn't get it? Send a new code";
+    btn.textContent = 'Set new password';
   }
 }
 
@@ -1007,13 +1159,27 @@ function renderAccounts() {
   const body = $('#accountsBody');
   if (!body) return;
   const email = state.user?.email || '';
+  const others = savedAccounts().filter((a) => a.email !== email);
   body.innerHTML = `
     <div class="account-row">
       <span class="account-badge">@</span>
-      <div class="account-meta"><strong>Gmail</strong><span>${esc(email)}</span></div>
+      <div class="account-meta"><strong>Signed in as</strong><span>${esc(state.user?.nickname || '')} · ${esc(email)}</span></div>
       <span class="pill">Confirmed</span>
     </div>
-    <p class="fine">You log in with this Gmail and your password. Signing up sent a 6-digit code here to confirm it.</p>`;
+    <div class="account-actions">
+      <button class="btn ghost" type="button" id="changeAccountBtn">Change account</button>
+    </div>
+    ${others.length ? `<p class="fine">Used on this device before</p>
+    <div class="account-list">${others.map((a) => `
+      <button class="account-switch" type="button" data-switch="${esc(a.email)}">
+        <span class="account-badge">@</span>
+        <span class="account-meta"><strong>${esc(a.nickname || a.email)}</strong><small>${esc(a.email)}</small></span>
+      </button>`).join('')}</div>` : ''}
+    <p class="fine">Change account signs you out of this device and opens the log-in screen with that Gmail already filled in.</p>`;
+  $('#changeAccountBtn')?.addEventListener('click', () => changeAccount(email));
+  for (const btn of $$('[data-switch]', body)) {
+    btn.addEventListener('click', () => changeAccount(btn.dataset.switch));
+  }
 }
 
 /* ----------------------------------------------------------------- report */
@@ -1387,6 +1553,10 @@ function wireUI() {
     input.value = '';
   });
   $('#verifyResend').addEventListener('click', resendCode);
+  $('#forgotLink').addEventListener('click', showResetForm);
+  $('#resetSend').addEventListener('click', sendResetCode);
+  $('#resetForm').addEventListener('submit', submitReset);
+  $('#resetBack').addEventListener('click', () => setAuthTab('login'));
 
   $('#startBtn').addEventListener('click', startSearch);
   $('#cancelSearch').addEventListener('click', cancelSearch);
@@ -1615,7 +1785,10 @@ wireUI();
     const data = await res.json().catch(() => ({}));
     state.config.emailReady = Boolean(data.emailReady);
     state.config.emailProvider = String(data.emailProvider || '');
+    state.config.emailFrom = String(data.emailFrom || '');
   } catch { /* offline */ }
+  const verifyFine = $('#verifyFine');
+  if (verifyFine) verifyFine.textContent = spamHint('It can take a minute to arrive.');
 
   if (state.token) {
     let valid = false;
@@ -1630,4 +1803,18 @@ wireUI();
     clearSession();
   }
   showGate();
+
+  // "Change account" leaves the Gmail here so switching back is one click.
+  try {
+    const prefill = localStorage.getItem('ntm.prefill');
+    if (prefill) {
+      localStorage.removeItem('ntm.prefill');
+      const input = $('#loginEmail');
+      if (input) {
+        input.value = prefill;
+        $('#loginPassword')?.focus();
+      }
+      toast(`Signed out. Log in to ${prefill} or change the Gmail.`);
+    }
+  } catch { /* storage blocked */ }
 })();

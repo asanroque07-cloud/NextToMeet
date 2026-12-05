@@ -1151,3 +1151,29 @@ html[data-theme="light"] .policy { background: #fffafc; }
   .room-chat { left: 0.4rem; right: 0.4rem; bottom: 0.4rem; width: auto; max-height: 58%; }
 }
 html[data-theme="light"] .room-chat { background: rgba(255, 250, 252, 0.94); }
+
+/* ---------------------------------------------- remember me / change account */
+.row.between { justify-content: space-between; }
+.remember-row { margin: 0.15rem 0 0.35rem; }
+.remember-row .check { margin: 0; }
+.remember-row .linkish { font-size: 0.8rem; }
+.account-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.75rem; }
+.account-actions .btn { flex: 1 1 auto; }
+.account-list { display: grid; gap: 0.4rem; margin-top: 0.35rem; }
+.account-switch {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  width: 100%;
+  padding: 0.55rem 0.7rem;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--panel-2);
+  color: var(--text);
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+}
+.account-switch:hover { border-color: var(--accent); }
+.account-switch .account-badge { width: 1.9rem; height: 1.9rem; font-size: 0.9rem; }
+.account-switch .account-meta small { color: var(--muted); font-size: 0.76rem; }

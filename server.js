@@ -247,6 +247,18 @@ async function deleteSessionRow(token) {
   await supa(`${SUPA_SESSIONS}?token=eq.${q(token)}`, { method: 'DELETE' });
 }
 
+// A password change signs the account out everywhere else.
+async function dropSessionsFor(userId) {
+  if (!userId) return;
+  for (const [token, id] of Object.entries(db.tokens)) {
+    if (id === userId) delete db.tokens[token];
+  }
+  persist();
+  if (supabaseConfigured()) {
+    await supa(`${SUPA_SESSIONS}?user_id=eq.${q(userId)}`, { method: 'DELETE' });
+  }
+}
+
 async function saveCode(row) {
   if (supabaseConfigured()) {
     await supa(`${SUPA_CODES}?on_conflict=email`, {
@@ -524,6 +536,9 @@ function gmailRaw({ to, subject, text, html, sender: chosen }) {
     `Message-ID: <${crypto.randomBytes(12).toString('hex')}@${domain}>`,
     `Date: ${new Date().toUTCString()}`,
     `Reply-To: ${sender.email}`,
+    'Auto-Submitted: auto-generated',
+    'X-Auto-Response-Suppress: All',
+    'Content-Language: en',
     'MIME-Version: 1.0',
     `Content-Type: multipart/alternative; boundary="${boundary}"`,
     '',
@@ -642,24 +657,42 @@ function emailRateLimited(email) {
   return hits.length > 5;
 }
 
-function codeEmail({ to, name, code }) {
-  const subject = `${code} is your Next To Meet code`;
+function mailEscape(value) {
+  return String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+// The code mail is deliberately small and plain. A branded, image-free block
+// from an unknown personal Gmail reads like a phishing page to spam filters, so
+// the message now looks like ordinary one-to-one mail.
+function codeEmail({ to, name, code, purpose = 'signup' }) {
+  const reset = purpose === 'reset';
+  const subject = reset ? `${code} is your Next To Meet password reset code` : `${code} is your Next To Meet code`;
+  const action = reset
+    ? 'Enter it in the app together with a new password.'
+    : 'Enter it in the app to finish creating your account.';
+  const ignore = reset
+    ? 'If you did not ask for a password reset, ignore this email — your password stays the same.'
+    : 'If you did not sign up, ignore this email.';
+  const why = reset
+    ? 'You are receiving this because someone asked to reset the Next To Meet password for this address.'
+    : 'You are receiving this because someone signed up to Next To Meet with this address.';
   const text = [
     `Hi ${name},`,
     '',
-    `Your Next To Meet confirmation code is ${code}`,
+    reset ? `Your Next To Meet password reset code is ${code}` : `Your Next To Meet confirmation code is ${code}`,
     '',
-    'Enter it in the app to finish creating your account. The code expires in 15 minutes.',
-    'If you did not sign up, you can ignore this email.',
+    `${action} The code expires in 15 minutes.`,
+    ignore,
+    '',
+    why,
   ].join('\n');
   const html = `
-    <div style="font-family:system-ui,-apple-system,'Segoe UI',sans-serif;background:#160b12;padding:32px">
-      <div style="max-width:480px;margin:0 auto;background:#211320;border-radius:20px;padding:28px;color:#fdf2f5">
-        <h1 style="margin:0 0 12px;font-size:22px">Next<span style="color:#ff5c8a">To</span>Meet</h1>
-        <p style="margin:0 0 18px;color:#cba9b7;line-height:1.55">Hi ${name}, here is your confirmation code:</p>
-        <p style="margin:0 0 18px;font-size:34px;letter-spacing:10px;font-weight:700;color:#ff5c8a">${code}</p>
-        <p style="margin:0;color:#cba9b7;font-size:13px;line-height:1.6">Enter it in the app to finish creating your account. It expires in 15 minutes. If you did not sign up, ignore this email.</p>
-      </div>
+    <div style="font-family:-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:15px;line-height:1.6;color:#1d1d1f;padding:8px">
+      <p style="margin:0 0 16px">Hi ${mailEscape(name)},</p>
+      <p style="margin:0 0 16px">${reset ? 'Use this code to set a new password for your Next To Meet account:' : 'Here is your Next To Meet confirmation code:'}</p>
+      <p style="margin:0 0 16px;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:26px;letter-spacing:8px;font-weight:600">${code}</p>
+      <p style="margin:0 0 16px">${action} The code expires in 15 minutes. ${ignore}</p>
+      <p style="margin:24px 0 0;font-size:12px;color:#6e6e73">${why}</p>
     </div>`;
   return { to, subject, text, html };
 }
@@ -863,6 +896,11 @@ app.post('/api/auth/verify', async (req, res) => {
     await updateCodeAttempts(row, Number(row.attempts || 0) + 1);
     return authError(res, 400, 'That code is not right — check the email again.');
   }
+  // A password-reset row has no password hash; it cannot create an account.
+  if (!row.password_hash) {
+    await deleteCode(email);
+    return authError(res, 400, 'That code was for a password reset — use Forgot password.');
+  }
   if (findUserByEmail(email)) {
     await deleteCode(email);
     return authError(res, 409, 'That Gmail already has an account — log in instead.');
@@ -881,6 +919,91 @@ app.post('/api/auth/verify', async (req, res) => {
   };
   await saveUser(user);
   await deleteCode(email);
+  const token = await newSessionFor(user);
+  res.json({ token, user: publicUser(user) });
+});
+
+// A reset code reuses the same codes store as sign-up: the row simply has an
+// empty password_hash, which is what marks it as a reset instead of a sign-up.
+app.post('/api/auth/forgot', async (req, res) => {
+  const email = normalizeEmail(req.body?.email);
+  if (!email) return authError(res, 400, 'Enter the Gmail on your account.');
+  // The reply is identical whether or not the address has an account, so this
+  // route cannot be used to find out who is registered.
+  const reply = { pending: true, email };
+  const user = findUserByEmail(email);
+  if (!user || !emailConfigured()) return res.json(reply);
+
+  const key = `reset:${email}`;
+  const wait = 45000 - (Date.now() - (resendAt.get(key) || 0));
+  if (wait > 0) return authError(res, 429, `Wait ${Math.ceil(wait / 1000)}s before asking for another code.`);
+  if (emailRateLimited(email)) return authError(res, 429, 'Too many codes requested — try again in 15 minutes.');
+
+  const code = String(crypto.randomInt(100000, 1000000));
+  await saveCode({
+    email,
+    code_hash: hashCode(email, code),
+    name: user.nickname,
+    birthdate: user.birthdate || '',
+    age: Number(user.age) || 0,
+    password_hash: '',
+    attempts: 0,
+    expires_at: new Date(Date.now() + CODE_TTL_MS).toISOString(),
+  });
+  if (supabaseConfigured() && !(await readCode(email))) {
+    return authError(res, 502, 'Sign-up storage is not reachable — try again in a minute.');
+  }
+
+  const sent = await sendMail(codeEmail({ to: email, name: user.nickname, code, purpose: 'reset' }));
+  if (!sent.ok) {
+    await deleteCode(email);
+    return authError(res, 502, 'The code email could not be sent — try again.', {
+      detail: sent.error || '',
+      emailStatus: sent.status || 0,
+    });
+  }
+  resendAt.set(key, Date.now());
+  if (process.env.NODE_ENV !== 'production') reply.devCode = code;
+  res.json(reply);
+});
+
+app.post('/api/auth/reset', async (req, res) => {
+  const email = normalizeEmail(req.body?.email);
+  const code = String(req.body?.code || '').replace(/\D/g, '');
+  const password = String(req.body?.password || '');
+  const confirm = String(req.body?.confirmPassword || '');
+  if (!email) return authError(res, 400, 'Enter the Gmail on your account.');
+  if (code.length !== 6) return authError(res, 400, 'Enter the 6-digit code from the email.');
+  const pwProblem = passwordProblem(password, confirm);
+  if (pwProblem) return authError(res, 400, pwProblem);
+
+  const row = await readCode(email);
+  if (!row) return authError(res, 400, 'That code expired — ask for a new one.');
+  if (Date.parse(row.expires_at || '') < Date.now()) {
+    await deleteCode(email);
+    return authError(res, 400, 'That code expired — ask for a new one.');
+  }
+  if (Number(row.attempts) >= CODE_MAX_ATTEMPTS) {
+    await deleteCode(email);
+    return authError(res, 429, 'Too many wrong codes — ask for a new one.');
+  }
+  if (row.code_hash !== hashCode(email, code)) {
+    await updateCodeAttempts(row, Number(row.attempts || 0) + 1);
+    return authError(res, 400, 'That code is not right — check the email again.');
+  }
+  if (row.password_hash) {
+    // A sign-up row carries the pending password hash; a reset row has none.
+    await deleteCode(email);
+    return authError(res, 400, 'That code is for sign-up, not a password reset.');
+  }
+
+  const user = findUserByEmail(email);
+  await deleteCode(email);
+  if (!user) return authError(res, 404, 'That account no longer exists.');
+
+  user.passwordHash = hashPassword(password);
+  await saveUser(user);
+  await dropSessionsFor(user.id);
   const token = await newSessionFor(user);
   res.json({ token, user: publicUser(user) });
 });
@@ -957,16 +1080,20 @@ app.post('/api/upload', express.raw({ type: () => true, limit: '30mb' }), (req, 
   res.json({ url: `/uploads/${name}`, mime, size: body.length });
 });
 
-app.get('/api/config', async (_req, res) => res.json({
-  emailReady: emailConfigured(),
-  emailProvider: EMAIL_PROVIDER,
-  // Token state, the From address actually used, the last sends and any
-  // bounce notifications found in the sending inbox.
-  emailProbe: await emailProbe(),
-  supabase: supabaseConfigured(),
-  supabaseKeyRole: SUPABASE_KEY_ROLE,
-  supabaseProbe: await supaProbe(),
-}));
+app.get('/api/config', async (_req, res) => {
+  // Token state, the From address actually used, the last sends and any bounce
+  // notifications found in the sending inbox.
+  const probe = await emailProbe();
+  res.json({
+    emailReady: emailConfigured(),
+    emailProvider: EMAIL_PROVIDER,
+    emailFrom: probe.sender || parseSender(EMAIL_FROM).email || '',
+    emailProbe: probe,
+    supabase: supabaseConfigured(),
+    supabaseKeyRole: SUPABASE_KEY_ROLE,
+    supabaseProbe: await supaProbe(),
+  });
+});
 
 app.get('/api/health', (_req, res) => res.json({ ok: true, users: Object.keys(db.users).length }));
 
