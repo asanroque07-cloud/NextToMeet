@@ -135,7 +135,9 @@ async function supaProbe() {
     const report = { ok: false, status: res.status, detail: String(detail).slice(0, 140) };
     const all = `${report.detail} ${text}`;
     if (res.status === 403 && /42501|permission denied/i.test(all)) {
-      report.hint = 'The Supabase key is not the service/secret key — copy the "secret" (service_role) key, not anon/publishable.';
+      report.hint = SUPABASE_KEY_ROLE === 'secret' || SUPABASE_KEY_ROLE === 'jwt:service_role'
+        ? 'The key has the right role, so the tables are missing grants. Run the grant statements from supabase/schema.sql in the Supabase SQL editor.'
+        : 'The Supabase key is not the service/secret key — copy the "secret" (service_role) key, not anon/publishable.';
     } else if (res.status === 401 || res.status === 403) {
       report.hint = 'Supabase rejected the key. Check SUPABASE_SERVICE_ROLE_KEY and that the latest deploy is live.';
     }

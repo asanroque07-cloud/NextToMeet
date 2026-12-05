@@ -38,10 +38,13 @@
         <span>Gmail address</span>
         <input id="loginEmail" type="email" inputmode="email" autocomplete="email" placeholder="you@gmail.com" required>
       </label>
-      <label class="field">
-        <span>Password</span>
-        <input id="loginPassword" type="password" autocomplete="current-password" required>
-      </label>
+      <div class="field">
+        <label for="loginPassword">Password</label>
+        <span class="pw-wrap">
+          <input id="loginPassword" type="password" autocomplete="current-password" required>
+          <button class="pw-toggle" type="button" data-pw="loginPassword" aria-pressed="false">Show</button>
+        </span>
+      </div>
       <p class="err" id="loginErr" role="alert"></p>
       <button class="btn primary block" type="submit" id="loginBtn">Log in</button>
       <p class="fine">This keeps you signed in on this device until you sign out.</p>
@@ -60,18 +63,30 @@
         <span>Gmail address</span>
         <input id="signupEmail" type="email" inputmode="email" autocomplete="email" placeholder="you@gmail.com" required>
       </label>
-      <label class="field">
-        <span>Password</span>
-        <input id="signupPassword" type="password" autocomplete="new-password" minlength="8" placeholder="At least 8 characters" required>
-      </label>
-      <label class="field">
-        <span>Confirm password</span>
-        <input id="signupConfirm" type="password" autocomplete="new-password" minlength="8" placeholder="Type it again" required>
-      </label>
+      <div class="field">
+        <label for="signupPassword">Password</label>
+        <span class="pw-wrap">
+          <input id="signupPassword" type="password" autocomplete="new-password" minlength="8" placeholder="At least 8 characters" required>
+          <button class="pw-toggle" type="button" data-pw="signupPassword" aria-pressed="false">Show</button>
+        </span>
+      </div>
+      <div class="field">
+        <label for="signupConfirm">Confirm password</label>
+        <span class="pw-wrap">
+          <input id="signupConfirm" type="password" autocomplete="new-password" minlength="8" placeholder="Type it again" required>
+          <button class="pw-toggle" type="button" data-pw="signupConfirm" aria-pressed="false">Show</button>
+        </span>
+      </div>
       <label class="check">
         <input type="checkbox" id="agree">
-        <span>I agree to the community rules and privacy policy, and I am 18 or over.</span>
+        <span>I am 18 or over and accept the Terms of Service and the Privacy Policy.</span>
       </label>
+      <p class="fine legal">
+        Read the
+        <button class="linkish" type="button" data-policy="terms">Terms of Service</button>
+        and
+        <button class="linkish" type="button" data-policy="privacy">Privacy Policy</button>.
+      </p>
       <p class="err" id="gateErr" role="alert"></p>
       <button class="btn primary block" type="submit" id="signupBtn">Create account</button>
       <p class="fine">We email a 6-digit code to that Gmail — enter it on the next step to confirm the address.</p>
@@ -91,6 +106,65 @@
     <p class="fine">Your name and camera are all anyone sees. Add a bio and more about you any time in Profile.</p>
   </div>
 </section>
+
+<dialog class="policy" id="policyDialog">
+  <div class="policy-head">
+    <h2 id="policyTitle">Terms of Service</h2>
+    <button class="policy-close" id="policyClose" type="button" aria-label="Close">&times;</button>
+  </div>
+  <div class="policy-body" id="policyBody"></div>
+</dialog>
+
+<template id="termsTpl">
+  <p>Last updated 5 December 2026. By creating an account on Next To Meet you agree to these terms.</p>
+  <h3>Who can use it</h3>
+  <p>You must be 18 or older. One account per person, and the Gmail address you sign up with must be yours.</p>
+  <h3>Your account</h3>
+  <p>Keep your password private. You are responsible for what happens on your account. Tell us at once if you think someone else has used it.</p>
+  <h3>Behaviour</h3>
+  <ul>
+    <li>No harassment, threats, hate speech, spam, scams or illegal activity.</li>
+    <li>No sexual content, and nothing involving minors. Ever.</li>
+    <li>Do not record or screenshot another person without their permission.</li>
+    <li>Do not share someone else's private information.</li>
+  </ul>
+  <h3>What you send</h3>
+  <p>Only send photos, videos and messages you have the right to share, and nothing malicious. We may remove content and suspend or delete accounts that break these terms.</p>
+  <h3>Reporting</h3>
+  <p>Use Report in a chat or block the person. Reports are reviewed and can lead to a permanent ban.</p>
+  <h3>The service</h3>
+  <p>Next To Meet matches you with strangers and is provided as-is. It may change or be unavailable at times, and we cannot promise who you will meet. Use normal caution: never send money, and never move to another app with someone you do not trust.</p>
+  <h3>Liability</h3>
+  <p>To the extent the law allows, we are not responsible for what other users do or say, or for anything that happens in a conversation started here.</p>
+  <h3>Changes</h3>
+  <p>We may update these terms. Continuing to use the service after an update means you accept the new version.</p>
+  <h3>Contact</h3>
+  <p>Questions about these terms: asanroque07@gmail.com.</p>
+</template>
+
+<template id="privacyTpl">
+  <p>Last updated 5 December 2026. This explains what Next To Meet stores and why.</p>
+  <h3>What we collect</h3>
+  <ul>
+    <li>Your name, birthday (used only to confirm you are 18 or older), Gmail address and a scrambled form of your password. We never store the password itself.</li>
+    <li>Your profile text and colour, and the login token that keeps you signed in.</li>
+    <li>The messages, photos and videos you send in a chat, and the people you added as friends.</li>
+  </ul>
+  <h3>Where it lives</h3>
+  <p>Accounts are stored in a Supabase database. Chats are held on the server while the conversation exists; photos and videos you send are kept on the server so they can be shown in that chat, and are removed when the conversation is cleared.</p>
+  <h3>Email</h3>
+  <p>We send your 6-digit confirmation code through Gmail, so Google processes that message and sees your address. We do not send marketing email.</p>
+  <h3>On your device</h3>
+  <p>Your browser keeps your login token and your light/dark theme choice. Signing out clears the token.</p>
+  <h3>What we never do</h3>
+  <p>We do not sell your data, show ads, or read your chats for advertising.</p>
+  <h3>Your choices</h3>
+  <p>You can sign out at any time, and you can ask us to delete your account and its data by writing to asanroque07@gmail.com from the Gmail address on the account.</p>
+  <h3>Security</h3>
+  <p>Traffic is encrypted in transit and passwords are stored as salted hashes. No service is perfectly secure, so use a password you do not reuse elsewhere.</p>
+  <h3>Age</h3>
+  <p>The service is for adults only. We delete accounts we learn belong to anyone under 18.</p>
+</template>
 
 <!-- ================================ APP ================================ -->
 <div class="shell" id="shell" hidden>

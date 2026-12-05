@@ -1008,3 +1008,72 @@ html[data-theme="light"] .partner-badge small { color: #e6ccd4; }
   text-align: center;
 }
 html[data-theme="light"] .auth-tabs { background: rgba(122, 42, 68, 0.05); }
+
+.field > label { font-weight: 600; letter-spacing: 0.01em; }
+.pw-wrap { position: relative; display: block; }
+.pw-wrap input { width: 100%; padding-right: 4.6rem; }
+.pw-toggle {
+  position: absolute;
+  top: 50%;
+  right: 0.5rem;
+  transform: translateY(-50%);
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.74rem;
+  font-weight: 700;
+  padding: 0.3rem 0.45rem;
+  border-radius: 7px;
+  cursor: pointer;
+}
+.pw-toggle:hover, .pw-toggle:focus-visible { color: var(--text); background: var(--panel-2); }
+.pw-toggle[aria-pressed="true"] { color: var(--accent); }
+.linkish {
+  border: 0;
+  background: none;
+  padding: 0;
+  font: inherit;
+  color: var(--accent);
+  text-decoration: underline;
+  cursor: pointer;
+}
+.linkish:hover { color: var(--accent-2); }
+.legal { margin-top: -0.35rem; }
+
+.policy {
+  width: min(560px, 92vw);
+  max-height: 82vh;
+  padding: 1.3rem 1.4rem;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--panel);
+  color: var(--text);
+  overflow-y: auto;
+}
+.policy::backdrop { background: rgba(10, 4, 8, 0.68); }
+.policy-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 0.7rem;
+}
+.policy-head h2 { margin: 0; font-size: 1.1rem; }
+.policy-close {
+  flex: none;
+  width: 2rem;
+  height: 2rem;
+  border: 0;
+  border-radius: 50%;
+  background: var(--panel-2);
+  color: var(--text);
+  font-size: 1.15rem;
+  line-height: 1;
+  cursor: pointer;
+}
+.policy-body { display: grid; gap: 0.7rem; font-size: 0.86rem; line-height: 1.55; color: var(--muted); }
+.policy-body h3 { margin: 0; font-size: 0.9rem; color: var(--text); }
+.policy-body p, .policy-body ul { margin: 0; }
+.policy-body ul { padding-left: 1.1rem; display: grid; gap: 0.3rem; }
+html[data-theme="light"] .policy { background: #fffafc; }

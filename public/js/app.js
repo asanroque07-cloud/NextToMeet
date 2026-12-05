@@ -1230,7 +1230,50 @@ function signOut() {
   window.location.reload();
 }
 
+function wirePasswordToggles() {
+  for (const btn of $$('[data-pw]')) {
+    btn.addEventListener('click', () => {
+      const input = $(`#${btn.dataset.pw}`);
+      if (!input) return;
+      const show = input.type === 'password';
+      input.type = show ? 'text' : 'password';
+      btn.textContent = show ? 'Hide' : 'Show';
+      btn.setAttribute('aria-pressed', String(show));
+      btn.setAttribute('aria-label', show ? 'Hide password' : 'Show password');
+    });
+  }
+}
+
+const POLICY_TITLES = { terms: 'Terms of Service', privacy: 'Privacy Policy' };
+
+function wirePolicies() {
+  const dialog = $('#policyDialog');
+  if (!dialog) return;
+  const title = $('#policyTitle');
+  const body = $('#policyBody');
+  for (const btn of $$('[data-policy]')) {
+    btn.addEventListener('click', () => {
+      const tpl = $(`#${btn.dataset.policy}Tpl`);
+      if (!tpl) return;
+      if (title) title.textContent = POLICY_TITLES[btn.dataset.policy] || 'Policies';
+      if (body) {
+        body.innerHTML = '';
+        body.append(tpl.content.cloneNode(true));
+      }
+      dialog.scrollTop = 0;
+      if (typeof dialog.showModal === 'function') dialog.showModal();
+      else dialog.setAttribute('open', '');
+    });
+  }
+  $('#policyClose')?.addEventListener('click', () => dialog.close());
+  dialog.addEventListener('click', (event) => {
+    if (event.target === dialog) dialog.close();
+  });
+}
+
 function wireUI() {
+  wirePasswordToggles();
+  wirePolicies();
   $('#micBtn').innerHTML = icons.mic;
   $('#camBtn').innerHTML = icons.cam;
   $('#addBtn').innerHTML = icons.userPlus;
