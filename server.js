@@ -99,6 +99,27 @@ async function supa(pathname, { method = 'GET', body, prefer } = {}) {
   }
 }
 
+// Lets /api/config say *why* Supabase is unusable instead of failing silently:
+// a missing table, a rejected key and a wrong URL all look identical from the UI.
+async function supaProbe() {
+  if (!supabaseConfigured()) return { ok: false, reason: 'not configured' };
+  const headers = { apikey: SUPABASE_KEY };
+  if (SUPABASE_KEY.startsWith('eyJ')) headers.Authorization = `Bearer ${SUPABASE_KEY}`;
+  try {
+    const res = await fetch(`${SUPABASE_URL}/rest/v1/${SUPA_USERS}?select=id&limit=1`, { headers });
+    const text = await res.text().catch(() => '');
+    if (res.ok) return { ok: true, status: res.status };
+    let detail = '';
+    try {
+      const parsed = JSON.parse(text);
+      detail = parsed.code || parsed.message || '';
+    } catch { detail = text; }
+    return { ok: false, status: res.status, detail: String(detail).slice(0, 140) };
+  } catch (err) {
+    return { ok: false, error: String(err.message || err).slice(0, 140) };
+  }
+}
+
 const q = (value) => encodeURIComponent(String(value));
 
 function hashPassword(password) {
@@ -717,10 +738,11 @@ app.post('/api/upload', express.raw({ type: () => true, limit: '30mb' }), (req, 
   res.json({ url: `/uploads/${name}`, mime, size: body.length });
 });
 
-app.get('/api/config', (_req, res) => res.json({
+app.get('/api/config', async (_req, res) => res.json({
   emailReady: emailConfigured(),
   emailProvider: EMAIL_PROVIDER,
   supabase: supabaseConfigured(),
+  supabaseProbe: await supaProbe(),
 }));
 
 app.get('/api/health', (_req, res) => res.json({ ok: true, users: Object.keys(db.users).length }));
