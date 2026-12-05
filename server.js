@@ -407,10 +407,16 @@ function gmailRaw({ to, subject, text, html, sender: chosen }) {
   const sender = chosen || parseSender(EMAIL_FROM);
   const boundary = `ntm-${crypto.randomBytes(10).toString('hex')}`;
   const wrap = (value) => Buffer.from(value).toString('base64').replace(/(.{76})/g, '$1\r\n');
+  // Message-ID, Date and Reply-To make the code land in inboxes rather than
+  // spam, which matters most for recipients other than the sending account.
+  const domain = String(sender.email).split('@')[1] || 'gmail.com';
   const mime = [
     `From: ${sender.name} <${sender.email}>`,
     `To: ${to}`,
     `Subject: ${subject}`,
+    `Message-ID: <${crypto.randomBytes(12).toString('hex')}@${domain}>`,
+    `Date: ${new Date().toUTCString()}`,
+    `Reply-To: ${sender.email}`,
     'MIME-Version: 1.0',
     `Content-Type: multipart/alternative; boundary="${boundary}"`,
     '',
@@ -438,15 +444,20 @@ async function sendWithGmail({ to, subject, html, text }) {
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({ raw: gmailRaw({ to, subject, text, html, sender }) }),
   });
+  const body = await res.text().catch(() => '');
   if (!res.ok) {
-    const detail = await res.text().catch(() => '');
     if (res.status === 401 || res.status === 403) {
-      console.warn('Gmail rejected the send — check the OAuth client, the Gmail API scope and that the refresh token is current:', detail.slice(0, 300));
+      console.warn('Gmail rejected the send — check the OAuth client, the Gmail API scope and that the refresh token is current:', body.slice(0, 300));
     } else {
-      console.warn('Gmail send failed', res.status, detail.slice(0, 300));
+      console.warn('Gmail send failed', res.status, body.slice(0, 300));
     }
     return false;
   }
+  // An id here only means Gmail accepted the message; a later bounce is not
+  // visible from the API, so log it against the recipient for delivery issues.
+  let messageId = '';
+  try { messageId = JSON.parse(body)?.id || ''; } catch { /* not JSON */ }
+  console.log('Gmail accepted', to, messageId ? `id=${messageId}` : '');
   return true;
 }
 
@@ -645,6 +656,38 @@ app.post('/api/auth/signup', async (req, res) => {
     await deleteCode(email);
     return authError(res, 502, 'The code email could not be sent — try again.');
   }
+
+  const payload = { pending: true, email };
+  if (process.env.NODE_ENV !== 'production') payload.devCode = code;
+  res.json(payload);
+});
+
+// A second code for the same sign-up, for when the first email never arrives.
+const resendAt = new Map();
+
+app.post('/api/auth/resend', async (req, res) => {
+  const email = normalizeEmail(req.body?.email);
+  if (!email) return authError(res, 400, 'Enter the Gmail you signed up with.');
+  const wait = 45000 - (Date.now() - (resendAt.get(email) || 0));
+  if (wait > 0) return authError(res, 429, `Wait ${Math.ceil(wait / 1000)}s before asking for another code.`);
+  const row = await readCode(email);
+  if (!row) return authError(res, 400, 'That sign-up expired — start again with this Gmail.');
+  if (!emailConfigured()) return authError(res, 503, 'Sign-up email is not set up on this server yet.');
+  if (emailRateLimited(email)) return authError(res, 429, 'Too many codes requested — try again in 15 minutes.');
+
+  const code = String(crypto.randomInt(100000, 1000000));
+  await saveCode({
+    ...row,
+    code_hash: hashCode(email, code),
+    attempts: 0,
+    expires_at: new Date(Date.now() + CODE_TTL_MS).toISOString(),
+  });
+  const stored = await readCode(email);
+  if (!stored) return authError(res, 502, 'Sign-up storage is not reachable — try again in a minute.');
+
+  const sent = await sendMail(codeEmail({ to: email, name: row.name, code }));
+  if (!sent) return authError(res, 502, 'The code email could not be sent — try again.');
+  resendAt.set(email, Date.now());
 
   const payload = { pending: true, email };
   if (process.env.NODE_ENV !== 'production') payload.devCode = code;
@@ -990,6 +1033,22 @@ io.on('connection', (socket) => {
 
   socket.on('room:next', () => leaveCurrentRoom('next', true));
   socket.on('room:leave', () => leaveCurrentRoom('stopped', false));
+
+  // Text chat inside a live match. Nothing is stored: it only exists while the
+  // two people are in the same room.
+  socket.on('room:message', ({ roomId, text } = {}, cb) => {
+    const room = rooms.get(roomId);
+    if (!room || !room.members.includes(userId) || userRoom.get(userId) !== roomId) {
+      return ack(cb, { error: 'You are not in that call any more.' });
+    }
+    const body = String(text || '').trim().slice(0, 500);
+    if (!body) return ack(cb, { error: 'Message is empty.' });
+    const target = room.members.find((m) => m !== userId);
+    if (target) {
+      io.to('u:' + target).emit('room:message', { roomId, from: publicUser(user), text: body, at: Date.now() });
+    }
+    ack(cb, { ok: true });
+  });
 
   socket.on('rtc:signal', ({ roomId, callId, data } = {}) => {
     if (!data) return;

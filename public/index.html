@@ -45,6 +45,16 @@
           <button class="pw-toggle" type="button" data-pw="loginPassword" aria-pressed="false">Show</button>
         </span>
       </div>
+      <label class="check">
+        <input type="checkbox" id="loginAgree">
+        <span>I accept the Terms of Service and the Privacy Policy.</span>
+      </label>
+      <p class="fine legal">
+        Read the
+        <button class="linkish" type="button" data-policy="terms">Terms of Service</button>
+        and
+        <button class="linkish" type="button" data-policy="privacy">Privacy Policy</button>.
+      </p>
       <p class="err" id="loginErr" role="alert"></p>
       <button class="btn primary block" type="submit" id="loginBtn">Log in</button>
       <p class="fine">This keeps you signed in on this device until you sign out.</p>
@@ -100,7 +110,9 @@
       </label>
       <p class="err" id="verifyErr" role="alert"></p>
       <button class="btn primary block" type="submit" id="verifyBtn">Confirm and continue</button>
+      <button class="btn ghost block" type="button" id="verifyResend">Didn't get it? Send a new code</button>
       <button class="btn ghost block" type="button" id="verifyBack">Use another Gmail</button>
+      <p class="fine">Nothing in your inbox? Look in Spam and Promotions — the code is sent from the Gmail that runs Next To Meet, and it can take a minute to arrive.</p>
     </form>
 
     <p class="fine">Your name and camera are all anyone sees. Add a bio and more about you any time in Profile.</p>
@@ -220,10 +232,24 @@
               <span class="local-off" id="localOff" hidden>Camera off</span>
             </div>
             <div class="media-note" id="mediaNote" hidden></div>
+
+            <div class="room-chat" id="roomChat" hidden>
+              <header class="room-chat-head">
+                <strong>Chat</strong>
+                <button class="policy-close" id="roomChatClose" type="button" aria-label="Hide chat">&times;</button>
+              </header>
+              <div class="room-chat-log" id="roomChatLog"></div>
+              <div class="room-emoji" id="roomEmoji" aria-label="Send an emoji"></div>
+              <form class="room-chat-form" id="roomChatForm">
+                <input id="roomChatInput" type="text" placeholder="Say something…" maxlength="500" autocomplete="off">
+                <button class="btn primary send" type="submit">Send</button>
+              </form>
+            </div>
           </div>
           <div class="controls">
             <button class="ctl" id="micBtn" title="Mute microphone" aria-label="Mute microphone"></button>
             <button class="ctl" id="camBtn" title="Turn camera off" aria-label="Turn camera off"></button>
+            <button class="ctl" id="chatToggle" title="Open the chat" aria-label="Open the chat"></button>
             <button class="ctl" id="addBtn" title="Add to my chats" aria-label="Add to my chats"></button>
             <button class="ctl danger" id="reportBtn" title="Report this account" aria-label="Report this account"></button>
             <div class="spacer"></div>

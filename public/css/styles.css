@@ -1077,3 +1077,77 @@ html[data-theme="light"] .auth-tabs { background: rgba(122, 42, 68, 0.05); }
 .policy-body p, .policy-body ul { margin: 0; }
 .policy-body ul { padding-left: 1.1rem; display: grid; gap: 0.3rem; }
 html[data-theme="light"] .policy { background: #fffafc; }
+
+/* ------------------------------ in-call chat ------------------------------ */
+.room-chat {
+  position: absolute;
+  left: 0.75rem;
+  bottom: 0.75rem;
+  z-index: 5;
+  width: min(320px, calc(100% - 1.5rem));
+  max-height: min(70%, 430px);
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  padding: 0.55rem;
+  border-radius: 16px;
+  background: rgba(22, 11, 18, 0.86);
+  border: 1px solid var(--line-strong);
+  backdrop-filter: blur(12px);
+  box-shadow: var(--shadow);
+}
+.room-chat[hidden] { display: none; }
+.room-chat-head { display: flex; align-items: center; justify-content: space-between; padding: 0 0.2rem; }
+.room-chat-head strong { font-size: 0.85rem; }
+.room-chat-head .policy-close { width: 1.7rem; height: 1.7rem; font-size: 1rem; }
+.room-chat-log {
+  flex: 1;
+  min-height: 96px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  padding: 0.15rem;
+}
+.room-chat-empty { margin: auto; text-align: center; font-size: 0.78rem; color: var(--muted); }
+.room-msg { display: flex; flex-direction: column; gap: 0.1rem; max-width: 85%; }
+.room-msg b { font-size: 0.66rem; font-weight: 600; color: var(--muted); }
+.room-msg span {
+  padding: 0.4rem 0.6rem;
+  border-radius: 12px;
+  background: var(--panel-2);
+  font-size: 0.82rem;
+  line-height: 1.35;
+  word-break: break-word;
+}
+.room-msg.mine { align-self: flex-end; align-items: flex-end; }
+.room-msg.mine span { background: var(--accent); color: #fff; }
+.room-emoji { display: flex; flex-wrap: wrap; gap: 0.15rem; }
+.room-emoji button {
+  border: 0;
+  background: transparent;
+  font-size: 1.05rem;
+  line-height: 1;
+  padding: 0.2rem;
+  border-radius: 8px;
+  cursor: pointer;
+}
+.room-emoji button:hover { background: var(--panel-3); }
+.room-chat-form { display: flex; gap: 0.35rem; }
+.room-chat-form input {
+  flex: 1;
+  min-width: 0;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: var(--panel-2);
+  color: var(--text);
+  padding: 0.45rem 0.75rem;
+  font: inherit;
+  font-size: 0.82rem;
+}
+.room-chat-form input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+.ctl.is-on { background: var(--accent); color: #fff; border-color: transparent; }
+@media (max-width: 640px) {
+  .room-chat { left: 0.4rem; right: 0.4rem; bottom: 0.4rem; width: auto; max-height: 58%; }
+}
+html[data-theme="light"] .room-chat { background: rgba(255, 250, 252, 0.94); }

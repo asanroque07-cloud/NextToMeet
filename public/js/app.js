@@ -27,6 +27,7 @@ const icons = {
   phoneOff: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21.5 16.9v2a2 2 0 0 1-2.2 2 19 19 0 0 1-8.3-3 18.6 18.6 0 0 1-5.7-5.7 19 19 0 0 1-3-8.4A2 2 0 0 1 4.5 2h2a2 2 0 0 1 2 1.7c.1.9.3 1.8.6 2.6a2 2 0 0 1-.5 2.1L7.7 9.6a15 15 0 0 0 6.7 6.7l1.2-1.2a2 2 0 0 1 2.1-.4c.8.3 1.7.5 2.6.6a2 2 0 0 1 1.7 2Z"/><path d="M2.5 2.5l19 19"/></svg>',
   image: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3.5" width="18" height="17" rx="3"/><circle cx="8.8" cy="9" r="1.8"/><path d="M21 15.5 16 10 5 20.5"/></svg>',
   video: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="5" width="19" height="14" rx="3"/><path d="M8 5v14M16 5v14M2.5 10.5h19M2.5 14.5h19"/></svg>',
+  chat: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a8 8 0 0 1-8 8H8l-4.5 2.2V12a8 8 0 0 1 8-8H13a8 8 0 0 1 8 8Z"/><path d="M8.5 11h7M8.5 14.5h4"/></svg>',
 };
 
 const state = {
@@ -43,6 +44,7 @@ const state = {
   camOn: true,
   mediaBlocked: false,
   pendingRoomSignals: [],
+  roomMessages: [],
   conversations: [],
   activeConv: null,
   messages: {},
@@ -361,10 +363,54 @@ function closeRoomLink() {
   }
 }
 
+/* In-call chat: same room only, nothing stored on the server. */
+const ROOM_EMOJI = ['😀', '😂', '😍', '🔥', '👍', '👋', '❤️', '😮', '🎉', '🙏'];
+
+function renderRoomChat() {
+  const log = $('#roomChatLog');
+  if (!log) return;
+  const list = state.roomMessages || [];
+  if (!list.length) {
+    log.innerHTML = '<p class="room-chat-empty">Say hi — this chat lives only in this call.</p>';
+    return;
+  }
+  log.innerHTML = list
+    .map((m) => `<div class="room-msg ${m.mine ? 'mine' : ''}"><b>${esc(m.name)}</b><span>${esc(m.text)}</span></div>`)
+    .join('');
+  log.scrollTop = log.scrollHeight;
+}
+
+function setRoomChat(open) {
+  const panel = $('#roomChat');
+  if (!panel) return;
+  panel.hidden = !open;
+  $('#chatToggle')?.classList.toggle('is-on', open);
+  if (open) {
+    renderRoomChat();
+    $('#roomChatInput')?.focus();
+  }
+}
+
+function sendRoomMessage(raw) {
+  const text = String(raw || '').trim().slice(0, 500);
+  if (!text) return;
+  const room = state.room;
+  if (!room) return toast('You are not in a call right now.', 'bad');
+  if (!state.socket?.connected) return toast('Still connecting — one moment.', 'bad');
+  state.socket.emit('room:message', { roomId: room.roomId, text }, (res) => {
+    if (res?.error) return toast(res.error, 'bad');
+    state.roomMessages.push({ text, mine: true, name: 'You', at: Date.now() });
+    renderRoomChat();
+  });
+}
+
 function teardownRoom({ keepMedia = false } = {}) {
   closeRoomLink();
   state.room = null;
   state.pendingRoomSignals = [];
+  state.roomMessages = [];
+  setRoomChat(false);
+  renderRoomChat();
   const video = $('#remoteVideo');
   video.srcObject = null;
   video.classList.remove('is-live');
@@ -381,7 +427,10 @@ async function handleMatch(payload) {
   clearInterval(state.searchTicker);
   state.room = { roomId: payload.roomId, partner: payload.partner, initiator: payload.initiator };
   state.pendingRoomSignals = [];
+  state.roomMessages = [];
   renderMeet();
+  setRoomChat(false);
+  renderRoomChat();
 
   await ensureLocalMedia();
   if (!state.room || state.room.roomId !== payload.roomId) return;
@@ -842,6 +891,7 @@ async function postJson(url, body, token) {
 async function submitLogin(event) {
   event.preventDefault();
   authError('#loginErr', '');
+  if (!$('#loginAgree').checked) return authError('#loginErr', 'Accept the Terms of Service and the Privacy Policy to log in.');
   const btn = $('#loginBtn');
   btn.disabled = true;
   btn.textContent = 'Logging in…';
@@ -924,6 +974,25 @@ async function submitCode(event) {
   } finally {
     btn.disabled = false;
     btn.textContent = 'Confirm and continue';
+  }
+}
+
+async function resendCode() {
+  if (!state.pendingEmail) return setAuthTab('signup');
+  authError('#verifyErr', '');
+  const btn = $('#verifyResend');
+  btn.disabled = true;
+  btn.textContent = 'Sending…';
+  try {
+    const { ok, data } = await postJson('/api/auth/resend', { email: state.pendingEmail });
+    if (!ok) return authError('#verifyErr', data.error || 'Could not send the code again.');
+    $('#verifyHint').textContent = `A new 6-digit code is on its way to ${state.pendingEmail}. Check Spam and Promotions too.`;
+    toast('New code sent — give it a minute.');
+  } catch {
+    authError('#verifyErr', 'Network error — try again.');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Didn't get it? Send a new code";
   }
 }
 
@@ -1093,6 +1162,18 @@ function connect() {
     if (reason === 'partner-left') toast('They left the call.', 'bad');
     else if (reason === 'partner-next') toast('They moved on — finding someone new…');
     renderMeet();
+  });
+
+  socket.on('room:message', ({ from, text }) => {
+    if (!state.room) return;
+    state.roomMessages.push({
+      text: String(text || '').slice(0, 500),
+      mine: false,
+      name: from?.nickname || 'Them',
+      at: Date.now(),
+    });
+    setRoomChat(true);
+    renderRoomChat();
   });
 
   socket.on('rtc:signal', ({ roomId, callId, data }) => {
@@ -1284,6 +1365,21 @@ function wireUI() {
   $('#threadReport').innerHTML = icons.flag;
   $('#attachImage').innerHTML = icons.image;
   $('#attachVideo').innerHTML = icons.video;
+  $('#chatToggle').innerHTML = icons.chat;
+  $('#roomEmoji').innerHTML = ROOM_EMOJI.map((e) => `<button type="button" data-emoji="${e}" aria-label="Send ${e}">${e}</button>`).join('');
+  $('#roomEmoji').addEventListener('click', (event) => {
+    const btn = event.target.closest('[data-emoji]');
+    if (btn) sendRoomMessage(btn.dataset.emoji);
+  });
+  $('#chatToggle').addEventListener('click', () => setRoomChat($('#roomChat').hidden));
+  $('#roomChatClose').addEventListener('click', () => setRoomChat(false));
+  $('#roomChatForm').addEventListener('submit', (event) => {
+    event.preventDefault();
+    const input = $('#roomChatInput');
+    sendRoomMessage(input.value);
+    input.value = '';
+  });
+  $('#verifyResend').addEventListener('click', resendCode);
 
   $('#startBtn').addEventListener('click', startSearch);
   $('#cancelSearch').addEventListener('click', cancelSearch);
