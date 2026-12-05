@@ -976,3 +976,35 @@ html[data-theme="light"] .local-off { color: #e6ccd4; }
 html[data-theme="light"] .partner-badge { color: #fff6f8; }
 html[data-theme="light"] .partner-badge small { color: #e6ccd4; }
 
+
+/* --------------------------------------------------------------- auth gate */
+
+.auth-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  padding: 5px;
+  margin-bottom: 1.1rem;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+}
+.auth-tab {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-weight: 600;
+  padding: 0.6rem 0.5rem;
+  border-radius: 999px;
+}
+.auth-tab.is-active {
+  background: linear-gradient(120deg, var(--accent), var(--accent-2));
+  color: #1a0a12;
+}
+.otp-input {
+  letter-spacing: 0.5em;
+  font-size: 1.25rem;
+  font-weight: 700;
+  text-align: center;
+}
+html[data-theme="light"] .auth-tabs { background: rgba(122, 42, 68, 0.05); }

@@ -28,7 +28,26 @@
     <div class="brand">Next<i>To</i>Meet</div>
     <p class="tagline">Meet someone new tonight. Hit <b>Next</b> the moment you want to talk to someone else.</p>
 
-    <form class="stack" id="gateForm" autocomplete="off">
+    <div class="auth-tabs" role="tablist">
+      <button class="auth-tab is-active" type="button" data-auth-tab="login" role="tab">Log in</button>
+      <button class="auth-tab" type="button" data-auth-tab="signup" role="tab">Sign up</button>
+    </div>
+
+    <form class="stack" id="loginForm" autocomplete="on">
+      <label class="field">
+        <span>Gmail address</span>
+        <input id="loginEmail" type="email" inputmode="email" autocomplete="email" placeholder="you@gmail.com" required>
+      </label>
+      <label class="field">
+        <span>Password</span>
+        <input id="loginPassword" type="password" autocomplete="current-password" required>
+      </label>
+      <p class="err" id="loginErr" role="alert"></p>
+      <button class="btn primary block" type="submit" id="loginBtn">Log in</button>
+      <p class="fine">This keeps you signed in on this device until you sign out.</p>
+    </form>
+
+    <form class="stack" id="signupForm" autocomplete="on" hidden>
       <label class="field">
         <span>Your name</span>
         <input id="nickname" maxlength="24" placeholder="What should people call you?" autocomplete="nickname" required>
@@ -37,19 +56,36 @@
         <span>Birthday</span>
         <input id="dob" type="date" autocomplete="bday" required>
       </label>
-      <label class="check">
-        <input type="checkbox" id="agree">
-        <span>I agree to be kind and respectful, and to follow the community rules.</span>
-      </label>
-      <p class="err" id="gateErr" role="alert"></p>
-      <button class="btn primary block" type="submit" id="enterBtn">Continue</button>
-      <div class="or"><span>or</span></div>
       <label class="field">
         <span>Gmail address</span>
-        <input id="emailAddr" type="email" inputmode="email" autocomplete="email" placeholder="you@gmail.com">
+        <input id="signupEmail" type="email" inputmode="email" autocomplete="email" placeholder="you@gmail.com" required>
       </label>
-      <button class="btn dark block" type="button" id="emailLinkBtn">Send confirmation to Gmail</button>
-      <p class="fine">We send one confirmation link. Open it in your Gmail and this device stays signed in — no password to remember.</p>
+      <label class="field">
+        <span>Password</span>
+        <input id="signupPassword" type="password" autocomplete="new-password" minlength="8" placeholder="At least 8 characters" required>
+      </label>
+      <label class="field">
+        <span>Confirm password</span>
+        <input id="signupConfirm" type="password" autocomplete="new-password" minlength="8" placeholder="Type it again" required>
+      </label>
+      <label class="check">
+        <input type="checkbox" id="agree">
+        <span>I agree to the community rules and privacy policy, and I am 18 or over.</span>
+      </label>
+      <p class="err" id="gateErr" role="alert"></p>
+      <button class="btn primary block" type="submit" id="signupBtn">Create account</button>
+      <p class="fine">We email a 6-digit code to that Gmail — enter it on the next step to confirm the address.</p>
+    </form>
+
+    <form class="stack" id="verifyForm" autocomplete="off" hidden>
+      <p class="hint" id="verifyHint">Enter the 6-digit code we emailed you.</p>
+      <label class="field">
+        <span>Confirmation code</span>
+        <input id="verifyCode" class="otp-input" inputmode="numeric" maxlength="6" placeholder="123456" autocomplete="one-time-code" required>
+      </label>
+      <p class="err" id="verifyErr" role="alert"></p>
+      <button class="btn primary block" type="submit" id="verifyBtn">Confirm and continue</button>
+      <button class="btn ghost block" type="button" id="verifyBack">Use another Gmail</button>
     </form>
 
     <p class="fine">Your name and camera are all anyone sees. Add a bio and more about you any time in Profile.</p>

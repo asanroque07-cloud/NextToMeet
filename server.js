@@ -52,6 +52,197 @@ function persist() {
 
 const id = (prefix) => prefix + crypto.randomBytes(9).toString('hex');
 
+/* ---------------------------------------------------------------- accounts */
+// Accounts live in Supabase (Postgres over its REST API). The in-memory maps
+// stay the fast path for sockets; every write is mirrored to Supabase, and the
+// maps are rebuilt from it at boot so logins survive restarts.
+
+const SUPABASE_URL = String(process.env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
+const SUPABASE_KEY = String(process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_KEY || '').trim();
+const SUPA_USERS = 'ntm_users';
+const SUPA_SESSIONS = 'ntm_sessions';
+const SUPA_CODES = 'ntm_codes';
+const CODE_TTL_MS = 15 * 60 * 1000;
+const CODE_MAX_ATTEMPTS = 6;
+const AUTH_SECRET = String(process.env.AUTH_SECRET || '') || SUPABASE_KEY || 'ntm-dev-secret';
+
+function supabaseConfigured() {
+  return Boolean(SUPABASE_URL && SUPABASE_KEY);
+}
+
+async function supa(pathname, { method = 'GET', body, prefer } = {}) {
+  if (!supabaseConfigured()) return null;
+  const headers = {
+    apikey: SUPABASE_KEY,
+    Authorization: `Bearer ${SUPABASE_KEY}`,
+    'Content-Type': 'application/json',
+  };
+  if (prefer) headers.Prefer = prefer;
+  try {
+    const res = await fetch(`${SUPABASE_URL}/rest/v1/${pathname}`, {
+      method,
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const text = await res.text();
+    const data = text ? JSON.parse(text) : null;
+    if (!res.ok) {
+      console.warn('Supabase', method, pathname.split('?')[0], res.status, String(text).slice(0, 200));
+      return null;
+    }
+    return data;
+  } catch (err) {
+    console.warn('Supabase request failed', err.message);
+    return null;
+  }
+}
+
+const q = (value) => encodeURIComponent(String(value));
+
+function hashPassword(password) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const hash = crypto.scryptSync(String(password), salt, 64).toString('hex');
+  return `scrypt$${salt}$${hash}`;
+}
+
+function verifyPassword(password, stored) {
+  const [scheme, salt, hash] = String(stored || '').split('$');
+  if (scheme !== 'scrypt' || !salt || !hash) return false;
+  const expected = Buffer.from(hash, 'hex');
+  const actual = crypto.scryptSync(String(password), salt, 64);
+  return expected.length === actual.length && crypto.timingSafeEqual(expected, actual);
+}
+
+function hashCode(email, code) {
+  return crypto.createHash('sha256').update(`${email}:${code}:${AUTH_SECRET}`).digest('hex');
+}
+
+function findUserByEmail(email) {
+  const wanted = String(email || '').toLowerCase();
+  return Object.values(db.users).find((u) => String(u.email || '').toLowerCase() === wanted) || null;
+}
+
+function userRow(user) {
+  return {
+    id: user.id,
+    name: user.nickname,
+    email: user.email,
+    age: user.age,
+    about: user.about || '',
+    hue: user.hue,
+    password_hash: user.passwordHash,
+    birthdate: user.birthdate || null,
+    created_at: new Date(user.createdAt).toISOString(),
+  };
+}
+
+function rowToUser(row) {
+  return {
+    id: row.id,
+    nickname: row.name,
+    email: row.email,
+    age: Number(row.age) || 0,
+    about: row.about || '',
+    hue: Number(row.hue) || 260,
+    passwordHash: row.password_hash,
+    birthdate: row.birthdate,
+    createdAt: row.created_at ? Date.parse(row.created_at) : Date.now(),
+  };
+}
+
+async function loadAccounts() {
+  if (!supabaseConfigured()) {
+    console.warn('Supabase is not configured — accounts stay in data/db.json only.');
+    return;
+  }
+  const users = await supa(`${SUPA_USERS}?select=*&limit=5000`);
+  if (Array.isArray(users)) {
+    for (const row of users) {
+      const user = rowToUser(row);
+      if (user.id) db.users[user.id] = user;
+    }
+  }
+  const sessions = await supa(`${SUPA_SESSIONS}?select=token,user_id&limit=50000`);
+  if (Array.isArray(sessions)) {
+    for (const row of sessions) {
+      if (row.token && db.users[row.user_id]) db.tokens[row.token] = row.user_id;
+    }
+  }
+  persist();
+  console.log(`Accounts loaded from Supabase: ${Array.isArray(users) ? users.length : 0} users`);
+}
+
+async function saveUser(user) {
+  db.users[user.id] = user;
+  persist();
+  if (!supabaseConfigured()) return;
+  await supa(`${SUPA_USERS}?on_conflict=id`, {
+    method: 'POST',
+    body: [userRow(user)],
+    prefer: 'resolution=merge-duplicates,return=minimal',
+  });
+}
+
+async function saveSessionRow(token, userId) {
+  if (!supabaseConfigured()) return;
+  await supa(`${SUPA_SESSIONS}?on_conflict=token`, {
+    method: 'POST',
+    body: [{ token, user_id: userId }],
+    prefer: 'resolution=merge-duplicates,return=minimal',
+  });
+}
+
+async function deleteSessionRow(token) {
+  if (!token || !supabaseConfigured()) return;
+  await supa(`${SUPA_SESSIONS}?token=eq.${q(token)}`, { method: 'DELETE' });
+}
+
+async function saveCode(row) {
+  if (supabaseConfigured()) {
+    await supa(`${SUPA_CODES}?on_conflict=email`, {
+      method: 'POST',
+      body: [row],
+      prefer: 'resolution=merge-duplicates,return=minimal',
+    });
+    return;
+  }
+  db.signupCodes = db.signupCodes || {};
+  db.signupCodes[row.email] = row;
+  persist();
+}
+
+async function readCode(email) {
+  if (supabaseConfigured()) {
+    const rows = await supa(`${SUPA_CODES}?email=eq.${q(email)}&select=*&limit=1`);
+    return Array.isArray(rows) && rows[0] ? rows[0] : null;
+  }
+  return (db.signupCodes && db.signupCodes[email]) || null;
+}
+
+async function updateCodeAttempts(row, attempts) {
+  row.attempts = attempts;
+  if (supabaseConfigured()) {
+    await supa(`${SUPA_CODES}?email=eq.${q(row.email)}`, {
+      method: 'PATCH',
+      body: { attempts },
+      prefer: 'return=minimal',
+    });
+    return;
+  }
+  db.signupCodes = db.signupCodes || {};
+  db.signupCodes[row.email] = row;
+  persist();
+}
+
+async function deleteCode(email) {
+  if (supabaseConfigured()) {
+    await supa(`${SUPA_CODES}?email=eq.${q(email)}`, { method: 'DELETE' });
+    return;
+  }
+  if (db.signupCodes) delete db.signupCodes[email];
+  persist();
+}
+
 function publicUser(u) {
   if (!u) return null;
   return {
@@ -84,17 +275,25 @@ function ageFromBirthdate(value) {
 const RESEND_API_KEY = String(process.env.RESEND_API_KEY || '').trim();
 const MAILJET_API_KEY = String(process.env.MAILJET_API_KEY || '').trim();
 const MAILJET_SECRET_KEY = String(process.env.MAILJET_SECRET_KEY || '').trim();
+const GOOGLE_CLIENT_ID = String(process.env.GOOGLE_CLIENT_ID || '').trim();
+const GOOGLE_CLIENT_SECRET = String(process.env.GOOGLE_CLIENT_SECRET || '').trim();
+const GOOGLE_REFRESH_TOKEN = String(process.env.GOOGLE_REFRESH_TOKEN || '').trim();
 const EMAIL_FROM = String(process.env.EMAIL_FROM || 'Next To Meet <onboarding@resend.dev>').trim();
-const LINK_TTL_MS = 30 * 60 * 1000;
 const emailHits = new Map();
 
-// Mailjet wins when both are present: it can send from a single validated address
-// (no domain needed), which is what most people starting out want.
-const EMAIL_PROVIDER = MAILJET_API_KEY && MAILJET_SECRET_KEY
-  ? 'mailjet'
-  : RESEND_API_KEY
-    ? 'resend'
-    : '';
+// Gmail API through a Google Cloud console OAuth client wins, then Mailjet with a
+// validated single sender, then Resend. Gmail and Mailjet both work on port 443,
+// which Render's free plan allows (SMTP ports are blocked there).
+const GMAIL_READY = Boolean(GOOGLE_CLIENT_ID && GOOGLE_CLIENT_SECRET && GOOGLE_REFRESH_TOKEN);
+const EMAIL_PROVIDER = GMAIL_READY
+  ? 'gmail'
+  : MAILJET_API_KEY && MAILJET_SECRET_KEY
+    ? 'mailjet'
+    : RESEND_API_KEY
+      ? 'resend'
+      : process.env.NODE_ENV !== 'production'
+        ? 'console'
+        : '';
 
 function emailConfigured() {
   return Boolean(EMAIL_PROVIDER);
@@ -104,6 +303,77 @@ function parseSender(value) {
   const m = String(value).match(/^\s*(.*?)\s*<([^>]+)>\s*$/);
   if (m) return { name: m[1] || 'Next To Meet', email: m[2].trim() };
   return { name: 'Next To Meet', email: String(value).trim() };
+}
+
+let gmailTokenCache = { token: '', expiresAt: 0 };
+
+async function gmailAccessToken() {
+  if (gmailTokenCache.token && gmailTokenCache.expiresAt > Date.now() + 30000) return gmailTokenCache.token;
+  const res = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      client_id: GOOGLE_CLIENT_ID,
+      client_secret: GOOGLE_CLIENT_SECRET,
+      refresh_token: GOOGLE_REFRESH_TOKEN,
+      grant_type: 'refresh_token',
+    }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data.access_token) {
+    throw new Error(data.error_description || data.error || `Google token exchange failed (${res.status})`);
+  }
+  gmailTokenCache = {
+    token: data.access_token,
+    expiresAt: Date.now() + (Number(data.expires_in) || 3500) * 1000,
+  };
+  return gmailTokenCache.token;
+}
+
+function gmailRaw({ to, subject, text, html }) {
+  const sender = parseSender(EMAIL_FROM);
+  const boundary = `ntm-${crypto.randomBytes(10).toString('hex')}`;
+  const wrap = (value) => Buffer.from(value).toString('base64').replace(/(.{76})/g, '$1\r\n');
+  const mime = [
+    `From: ${sender.name} <${sender.email}>`,
+    `To: ${to}`,
+    `Subject: ${subject}`,
+    'MIME-Version: 1.0',
+    `Content-Type: multipart/alternative; boundary="${boundary}"`,
+    '',
+    `--${boundary}`,
+    'Content-Type: text/plain; charset="UTF-8"',
+    'Content-Transfer-Encoding: base64',
+    '',
+    wrap(text),
+    `--${boundary}`,
+    'Content-Type: text/html; charset="UTF-8"',
+    'Content-Transfer-Encoding: base64',
+    '',
+    wrap(html),
+    `--${boundary}--`,
+    '',
+  ].join('\r\n');
+  return Buffer.from(mime).toString('base64url');
+}
+
+async function sendWithGmail({ to, subject, html, text }) {
+  const token = await gmailAccessToken();
+  const res = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ raw: gmailRaw({ to, subject, text, html }) }),
+  });
+  if (!res.ok) {
+    const detail = await res.text().catch(() => '');
+    if (res.status === 401 || res.status === 403) {
+      console.warn('Gmail rejected the send — check the OAuth client, the Gmail API scope and that the refresh token is current:', detail.slice(0, 300));
+    } else {
+      console.warn('Gmail send failed', res.status, detail.slice(0, 300));
+    }
+    return false;
+  }
+  return true;
 }
 
 async function sendWithMailjet({ to, subject, html, text }) {
@@ -154,27 +424,38 @@ function emailRateLimited(email) {
   return hits.length > 5;
 }
 
-async function sendConfirmationEmail({ to, link }) {
-  const subject = 'Confirm your Gmail for Next To Meet';
+function codeEmail({ to, name, code }) {
+  const subject = `${code} is your Next To Meet code`;
   const text = [
-    'Confirm your Gmail for Next To Meet',
+    `Hi ${name},`,
     '',
-    'Open this link to confirm and stay signed in on this device:',
-    link,
+    `Your Next To Meet confirmation code is ${code}`,
     '',
-    'The link expires in 30 minutes. If you did not ask for it, ignore this email.',
+    'Enter it in the app to finish creating your account. The code expires in 15 minutes.',
+    'If you did not sign up, you can ignore this email.',
   ].join('\n');
   const html = `
     <div style="font-family:system-ui,-apple-system,'Segoe UI',sans-serif;background:#160b12;padding:32px">
       <div style="max-width:480px;margin:0 auto;background:#211320;border-radius:20px;padding:28px;color:#fdf2f5">
         <h1 style="margin:0 0 12px;font-size:22px">Next<span style="color:#ff5c8a">To</span>Meet</h1>
-        <p style="margin:0 0 18px;color:#cba9b7;line-height:1.55">Confirm this Gmail to sign in, and this device will stay signed in.</p>
-        <a href="${link}" style="display:inline-block;background:linear-gradient(115deg,#ff5c8a,#ffa36b);color:#1a0a12;font-weight:700;text-decoration:none;padding:12px 22px;border-radius:999px">Confirm my Gmail</a>
-        <p style="margin:22px 0 0;color:#cba9b7;font-size:12px;line-height:1.6">This link expires in 30 minutes. If you did not ask for it, ignore this email.</p>
+        <p style="margin:0 0 18px;color:#cba9b7;line-height:1.55">Hi ${name}, here is your confirmation code:</p>
+        <p style="margin:0 0 18px;font-size:34px;letter-spacing:10px;font-weight:700;color:#ff5c8a">${code}</p>
+        <p style="margin:0;color:#cba9b7;font-size:13px;line-height:1.6">Enter it in the app to finish creating your account. It expires in 15 minutes. If you did not sign up, ignore this email.</p>
       </div>
     </div>`;
+  return { to, subject, text, html };
+}
+
+async function sendMail({ to, subject, text, html }) {
   try {
-    if (EMAIL_PROVIDER === 'mailjet') return await sendWithMailjet({ to, subject, html, text });
+    if (EMAIL_PROVIDER === 'console') {
+      // Local development only: no mail provider configured, print instead.
+      console.log(`[dev email] to ${to}\n${text}\n`);
+      return true;
+    }
+    if (EMAIL_PROVIDER === 'gmail') return await sendWithGmail({ to, subject, text, html });
+    if (EMAIL_PROVIDER === 'mailjet') return await sendWithMailjet({ to, subject, text, html });
+    if (!RESEND_API_KEY) return false;
 
     const res = await fetch('https://api.resend.com/emails', {
       method: 'POST',
@@ -196,10 +477,11 @@ async function sendConfirmationEmail({ to, link }) {
   }
 }
 
-function newSessionFor(user) {
+async function newSessionFor(user) {
   const token = crypto.randomBytes(24).toString('hex');
   db.tokens[token] = user.id;
   persist();
+  await saveSessionRow(token, user.id);
   return token;
 }
 
@@ -236,145 +518,137 @@ function userFromRequest(req) {
   return userId ? db.users[userId] || null : null;
 }
 
-app.post('/api/session', (req, res) => {
-  const nickname = String(req.body?.nickname || '').trim().replace(/\s+/g, ' ');
-  const age = ageFromBirthdate(req.body?.birthdate);
+function authError(res, status, message, extra = {}) {
+  return res.status(status).json({ error: message, ...extra });
+}
 
-  if (age === null) {
-    return res.status(400).json({ error: 'Enter your birthday to continue.' });
+function passwordProblem(password, confirm) {
+  if (typeof password !== 'string' || password.length < 8) return 'Use a password with at least 8 characters.';
+  if (password.length > 200) return 'That password is too long.';
+  if (password !== confirm) return 'The two passwords do not match.';
+  return '';
+}
+
+app.post('/api/auth/signup', async (req, res) => {
+  const name = String(req.body?.name || '').trim().replace(/\s+/g, ' ');
+  const email = normalizeEmail(req.body?.email);
+  const birthdate = String(req.body?.birthdate || '');
+  const age = ageFromBirthdate(birthdate);
+  const password = String(req.body?.password || '');
+  const confirm = String(req.body?.confirmPassword || '');
+  const agree = req.body?.agree === true;
+
+  if (name.length < 2 || name.length > 24) return authError(res, 400, 'Pick a name with 2–24 characters.');
+  if (!email) return authError(res, 400, 'Enter a valid Gmail address.');
+  if (age === null) return authError(res, 400, 'Add your birthday to continue.');
+  if (age < 18) return authError(res, 403, 'Next To Meet is for adults 18 and over.', { blocked: true });
+  const pwProblem = passwordProblem(password, confirm);
+  if (pwProblem) return authError(res, 400, pwProblem);
+  if (!agree) return authError(res, 400, 'Agree to the community rules to create an account.');
+  if (findUserByEmail(email)) return authError(res, 409, 'That Gmail already has an account — log in instead.');
+  if (!emailConfigured()) return authError(res, 503, 'Sign-up email is not set up on this server yet.');
+  if (emailRateLimited(email)) return authError(res, 429, 'Too many codes requested — try again in 15 minutes.');
+
+  const code = String(crypto.randomInt(100000, 1000000));
+  await saveCode({
+    email,
+    code_hash: hashCode(email, code),
+    name,
+    birthdate,
+    age,
+    password_hash: hashPassword(password),
+    attempts: 0,
+    expires_at: new Date(Date.now() + CODE_TTL_MS).toISOString(),
+  });
+
+  if (supabaseConfigured()) {
+    const stored = await readCode(email);
+    if (!stored) return authError(res, 502, 'Sign-up storage is not reachable — try again in a minute.');
   }
-  if (age < 18) {
-    return res.status(403).json({
-      error: 'Next To Meet is for adults 18 and over.',
-      blocked: true,
-    });
+
+  const sent = await sendMail(codeEmail({ to: email, name, code }));
+  if (!sent) {
+    await deleteCode(email);
+    return authError(res, 502, 'The code email could not be sent — try again.');
   }
-  if (nickname.length < 2 || nickname.length > 24) {
-    return res.status(400).json({ error: 'Nickname must be 2–24 characters.' });
+
+  const payload = { pending: true, email };
+  if (process.env.NODE_ENV !== 'production') payload.devCode = code;
+  res.json(payload);
+});
+
+app.post('/api/auth/verify', async (req, res) => {
+  const email = normalizeEmail(req.body?.email);
+  const code = String(req.body?.code || '').replace(/\D/g, '');
+  if (!email) return authError(res, 400, 'Enter the Gmail you signed up with.');
+  if (code.length !== 6) return authError(res, 400, 'Enter the 6-digit code from the email.');
+
+  const row = await readCode(email);
+  if (!row) return authError(res, 400, 'That code expired — start sign-up again.');
+  if (Date.parse(row.expires_at || '') < Date.now()) {
+    await deleteCode(email);
+    return authError(res, 400, 'That code expired — start sign-up again.');
+  }
+  if (Number(row.attempts) >= CODE_MAX_ATTEMPTS) {
+    await deleteCode(email);
+    return authError(res, 429, 'Too many wrong codes — start sign-up again.');
+  }
+  if (row.code_hash !== hashCode(email, code)) {
+    await updateCodeAttempts(row, Number(row.attempts || 0) + 1);
+    return authError(res, 400, 'That code is not right — check the email again.');
+  }
+  if (findUserByEmail(email)) {
+    await deleteCode(email);
+    return authError(res, 409, 'That Gmail already has an account — log in instead.');
   }
 
   const user = {
     id: id('u_'),
-    nickname,
+    nickname: row.name,
+    email,
+    age: Number(row.age) || 0,
     about: '',
-    age,
     hue: crypto.randomInt(0, 360),
+    passwordHash: row.password_hash,
+    birthdate: row.birthdate,
     createdAt: Date.now(),
   };
-  db.users[user.id] = user;
-  const token = newSessionFor(user);
-
+  await saveUser(user);
+  await deleteCode(email);
+  const token = await newSessionFor(user);
   res.json({ token, user: publicUser(user) });
 });
 
-app.post('/api/email/start', async (req, res) => {
-  const signedIn = userFromRequest(req);
+app.post('/api/auth/login', async (req, res) => {
   const email = normalizeEmail(req.body?.email);
-  if (!email) return res.status(400).json({ error: 'Enter a valid Gmail address.' });
-  if (!emailConfigured()) {
-    return res.status(503).json({ error: 'Email confirmation is not set up on this server yet.' });
+  const password = String(req.body?.password || '');
+  if (!email || !password) return authError(res, 400, 'Enter your Gmail and password.');
+  const user = findUserByEmail(email);
+  if (!user || !verifyPassword(password, user.passwordHash)) {
+    return authError(res, 401, 'That Gmail or password is not right.');
   }
-  if (emailRateLimited(email)) {
-    return res.status(429).json({ error: 'Too many confirmation emails — try again in 15 minutes.' });
-  }
+  const token = await newSessionFor(user);
+  res.json({ token, user: publicUser(user) });
+});
 
-  const record = {
-    email,
-    mode: signedIn ? 'link' : 'login',
-    createdAt: Date.now(),
-    expiresAt: Date.now() + LINK_TTL_MS,
-  };
-
-  if (signedIn) {
-    if (db.emailAccounts[email] && db.emailAccounts[email] !== signedIn.id) {
-      return res.status(409).json({ error: 'That Gmail is already connected to another profile.' });
-    }
-    record.userId = signedIn.id;
-  } else {
-    const nickname = String(req.body?.nickname || '').trim().replace(/\s+/g, ' ');
-    const age = ageFromBirthdate(req.body?.birthdate);
-    if (age === null) return res.status(400).json({ error: 'Add your birthday before confirming with Gmail.' });
-    if (age < 18) {
-      return res.status(403).json({
-        error: 'Next To Meet is for adults 18 and over.',
-        blocked: true,
-      });
-    }
-    if (nickname.length < 2 || nickname.length > 24) {
-      return res.status(400).json({ error: 'Pick a name with 2–24 characters before confirming.' });
-    }
-    record.nickname = nickname;
-    record.birthdate = req.body.birthdate;
-  }
-
-  const token = crypto.randomBytes(24).toString('hex');
-  for (const [key, value] of Object.entries(db.emailLinks)) {
-    if (!value || value.expiresAt < Date.now()) delete db.emailLinks[key];
-  }
-  db.emailLinks[token] = record;
-  persist();
-
-  const proto = req.get('x-forwarded-proto') || req.protocol;
-  const link = `${proto}://${req.get('host')}/?confirm=${token}`;
-  const sent = await sendConfirmationEmail({ to: email, link });
-  if (!sent) {
-    delete db.emailLinks[token];
+app.post('/api/auth/logout', async (req, res) => {
+  const raw = String(req.get('authorization') || '');
+  const token = raw.startsWith('Bearer ') ? raw.slice(7) : '';
+  if (token && db.tokens[token]) {
+    delete db.tokens[token];
     persist();
-    return res.status(502).json({ error: 'The confirmation email could not be sent — try again.' });
   }
-
-  res.json({ sent: true, email, mode: record.mode });
+  await deleteSessionRow(token);
+  res.json({ ok: true });
 });
 
-app.post('/api/email/confirm', (req, res) => {
-  const token = String(req.body?.token || '');
-  const record = token ? db.emailLinks[token] : null;
-  if (!record || record.expiresAt < Date.now()) {
-    if (record) {
-      delete db.emailLinks[token];
-      persist();
-    }
-    return res.status(400).json({ error: 'That confirmation link expired — send a new one.' });
-  }
-  delete db.emailLinks[token];
-
-  let user = record.mode === 'link' ? db.users[record.userId] || null : db.users[db.emailAccounts[record.email]] || null;
-  if (!user) {
-    const age = ageFromBirthdate(record.birthdate);
-    if (age === null || age < 18) {
-      persist();
-      return res.status(403).json({ error: 'Next To Meet is for adults 18 and over.', blocked: true });
-    }
-    user = {
-      id: id('u_'),
-      nickname: record.nickname,
-      about: '',
-      age,
-      hue: crypto.randomInt(0, 360),
-      createdAt: Date.now(),
-    };
-    db.users[user.id] = user;
-  }
-
-  user.email = record.email;
-  db.emailAccounts[record.email] = user.id;
-  persist();
-
-  res.json({ token: newSessionFor(user), user: publicUser(user), remembered: true, mode: record.mode });
-});
-
-app.delete('/api/account/email', (req, res) => {
+app.get('/api/auth/me', (req, res) => {
   const user = userFromRequest(req);
-  if (!user) return res.status(401).json({ error: 'Not signed in.' });
-  if (user.email) {
-    if (db.emailAccounts[user.email] === user.id) delete db.emailAccounts[user.email];
-    delete user.email;
-  }
-  persist();
+  if (!user) return authError(res, 401, 'Not signed in.');
   res.json({ user: publicUser(user) });
 });
 
-app.patch('/api/profile', (req, res) => {
+app.patch('/api/profile', async (req, res) => {
   const user = userFromRequest(req);
   if (!user) return res.status(401).json({ error: 'Not signed in.' });
   const nickname = String(req.body?.nickname ?? user.nickname).trim().replace(/\s+/g, ' ');
@@ -384,7 +658,7 @@ app.patch('/api/profile', (req, res) => {
   }
   user.nickname = nickname;
   user.about = about;
-  persist();
+  await saveUser(user);
   res.json({ user: publicUser(user) });
 });
 
@@ -420,6 +694,7 @@ app.post('/api/upload', express.raw({ type: () => true, limit: '30mb' }), (req, 
 app.get('/api/config', (_req, res) => res.json({
   emailReady: emailConfigured(),
   emailProvider: EMAIL_PROVIDER,
+  supabase: supabaseConfigured(),
 }));
 
 app.get('/api/health', (_req, res) => res.json({ ok: true, users: Object.keys(db.users).length }));
@@ -888,6 +1163,8 @@ io.on('connection', (socket) => {
     socket.broadcast.emit('presence', { userId, online: online.has(userId) });
   });
 });
+
+await loadAccounts();
 
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`Next To Meet listening on http://0.0.0.0:${PORT}`);

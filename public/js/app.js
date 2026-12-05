@@ -56,7 +56,8 @@ const state = {
   friends: new Set(),
   friendRequests: [],
   friendSent: new Set(),
-  config: { emailReady: false },
+  config: { emailReady: false, emailProvider: '' },
+  pendingEmail: '',
   pendingCallSignals: [],
   ringTimer: null,
   callTicker: null,
@@ -157,46 +158,6 @@ function previewText(last) {
 }
 
 /* --------------------------------------------------------------- welcome */
-
-function gateError(message) {
-  $('#gateErr').textContent = message || '';
-}
-
-$('#gateForm').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const nickname = $('#nickname').value.trim();
-  const dob = $('#dob').value;
-  const age = calcAge(dob);
-  if (nickname.length < 2) return gateError('Pick a name with at least 2 characters.');
-  if (!dob || age === null || age < 1 || age > 110) return gateError('Enter a valid birthday to continue.');
-  if (age < 18) return gateError('Next To Meet is for adults 18 and over.');
-  if (!$('#agree').checked) return gateError('Please agree to the community rules to continue.');
-
-  const btn = $('#enterBtn');
-  btn.disabled = true;
-  btn.textContent = 'One moment…';
-  try {
-    const res = await fetch('/api/session', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ nickname, birthdate: dob }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      gateError(data.error || 'Could not create your account.');
-      return;
-    }
-    state.token = data.token;
-    state.user = data.user;
-    sessionStorage.setItem(TOKEN_KEY, data.token);
-    connect();
-  } catch {
-    gateError('Network error — please try again.');
-  } finally {
-    btn.disabled = false;
-    btn.textContent = 'Continue';
-  }
-});
 
 /* ----------------------------------------------------------------- webrtc */
 
@@ -826,139 +787,157 @@ function closeFriends() {
   $('#friendsModal').hidden = true;
 }
 
-/* ------------------------------------------------------------------ gmail */
+/* ------------------------------------------------------------------- auth */
 
-function rememberSession(token, user) {
+function saveSession(token, user) {
   state.token = token;
   state.user = user;
   sessionStorage.setItem(TOKEN_KEY, token);
   try { localStorage.setItem(REMEMBER_KEY, token); } catch { /* storage blocked */ }
 }
 
+function clearSession() {
+  state.token = null;
+  sessionStorage.removeItem(TOKEN_KEY);
+  try { localStorage.removeItem(REMEMBER_KEY); } catch { /* storage blocked */ }
+}
+
+function setAuthTab(tab) {
+  for (const btn of $$('[data-auth-tab]')) btn.classList.toggle('is-active', btn.dataset.authTab === tab);
+  const login = $('#loginForm');
+  const signup = $('#signupForm');
+  const verify = $('#verifyForm');
+  if (!login || !signup) return;
+  login.hidden = tab !== 'login';
+  signup.hidden = tab !== 'signup';
+  if (verify) verify.hidden = true;
+  authError('#loginErr', '');
+  authError('#gateErr', '');
+}
+
+function showGate() {
+  $('#gate').hidden = false;
+  $('#shell').hidden = true;
+  setAuthTab('login');
+}
+
+function authError(sel, message) {
+  const node = $(sel);
+  if (node) node.textContent = message || '';
+}
+
+async function postJson(url, body, token) {
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+    body: JSON.stringify(body || {}),
+  });
+  const data = await res.json().catch(() => ({}));
+  return { ok: res.ok, data };
+}
+
+async function submitLogin(event) {
+  event.preventDefault();
+  authError('#loginErr', '');
+  const btn = $('#loginBtn');
+  btn.disabled = true;
+  btn.textContent = 'Logging in…';
+  try {
+    const { ok, data } = await postJson('/api/auth/login', {
+      email: $('#loginEmail').value.trim(),
+      password: $('#loginPassword').value,
+    });
+    if (!ok) return authError('#loginErr', data.error || 'Could not log in.');
+    saveSession(data.token, data.user);
+    connect();
+  } catch {
+    authError('#loginErr', 'Network error — try again.');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Log in';
+  }
+}
+
+async function submitSignup(event) {
+  event.preventDefault();
+  authError('#gateErr', '');
+  const password = $('#signupPassword').value;
+  const confirm = $('#signupConfirm').value;
+  if (password.length < 8) return authError('#gateErr', 'Use a password with at least 8 characters.');
+  if (password !== confirm) return authError('#gateErr', 'The two passwords do not match.');
+  if (!$('#agree').checked) return authError('#gateErr', 'Agree to the community rules to create an account.');
+
+  const btn = $('#signupBtn');
+  btn.disabled = true;
+  btn.textContent = 'Sending code…';
+  try {
+    const payload = {
+      name: $('#nickname').value.trim(),
+      birthdate: $('#dob').value,
+      email: $('#signupEmail').value.trim(),
+      password,
+      confirmPassword: confirm,
+      agree: true,
+    };
+    const { ok, data } = await postJson('/api/auth/signup', payload);
+    if (!ok) return authError('#gateErr', data.error || 'Could not create the account.');
+    state.pendingEmail = data.email || payload.email;
+    openCodeStep(state.pendingEmail);
+  } catch {
+    authError('#gateErr', 'Network error — try again.');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Create account';
+  }
+}
+
+function openCodeStep(email) {
+  $('#loginForm').hidden = true;
+  $('#signupForm').hidden = true;
+  $('#verifyForm').hidden = false;
+  $('#verifyHint').textContent = `We emailed a 6-digit code to ${email}. Enter it below to finish.`;
+  authError('#verifyErr', '');
+  const code = $('#verifyCode');
+  code.value = '';
+  code.focus();
+}
+
+async function submitCode(event) {
+  event.preventDefault();
+  authError('#verifyErr', '');
+  const code = $('#verifyCode').value.replace(/\D/g, '');
+  if (code.length !== 6) return authError('#verifyErr', 'Enter the 6-digit code from the email.');
+  const btn = $('#verifyBtn');
+  btn.disabled = true;
+  btn.textContent = 'Checking…';
+  try {
+    const { ok, data } = await postJson('/api/auth/verify', { email: state.pendingEmail, code });
+    if (!ok) return authError('#verifyErr', data.error || 'That code did not work.');
+    saveSession(data.token, data.user);
+    toast(`Welcome, ${data.user.nickname}.`);
+    connect();
+  } catch {
+    authError('#verifyErr', 'Network error — try again.');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Confirm and continue';
+  }
+}
+
 function renderAccounts() {
   const body = $('#accountsBody');
   if (!body) return;
-  const email = state.user?.email;
-  if (email) {
-    body.innerHTML = `
-      <div class="account-row">
-        <span class="account-badge">@</span>
-        <div class="account-meta"><strong>Gmail</strong><span>${esc(email)}</span></div>
-        <span class="pill">Confirmed</span>
-      </div>
-      <p class="fine">This device stays signed in until you sign out.</p>
-      <button class="btn ghost" type="button" id="emailDisconnect">Disconnect Gmail</button>`;
-    $('#emailDisconnect').addEventListener('click', disconnectEmail);
-    return;
-  }
+  const email = state.user?.email || '';
   body.innerHTML = `
-    <p class="hint">Connect your Gmail: we send one confirmation link, you open it, and this device stays signed in.</p>
-    <label class="field"><span>Gmail address</span><input id="accountEmail" type="email" inputmode="email" autocomplete="email" placeholder="you@gmail.com"></label>
-    <button class="btn dark" type="button" id="accountEmailBtn">Send confirmation link</button>
-    ${state.config.emailReady ? '' : '<p class="fine">Email confirmation needs MAILJET_API_KEY and MAILJET_SECRET_KEY (or RESEND_API_KEY) set in the server environment.</p>'}`;
-  $('#accountEmailBtn').addEventListener('click', () => startEmailLink($('#accountEmail').value));
-}
-
-async function startEmailLink(email) {
-  const address = String(email || '').trim();
-  if (!address) return toast('Enter your Gmail address first.', 'bad');
-  const btn = $('#accountEmailBtn');
-  if (btn) {
-    btn.disabled = true;
-    btn.textContent = 'Sending…';
-  }
-  try {
-    const res = await fetch('/api/email/start', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` },
-      body: JSON.stringify({ email: address }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) return toast(data.error || 'Could not send the confirmation email.', 'bad');
-    toast(`Confirmation sent to ${address}. Open the link in your Gmail, then reload this tab.`);
-  } catch {
-    toast('Network error — try again.', 'bad');
-  } finally {
-    if (btn) {
-      btn.disabled = false;
-      btn.textContent = 'Send confirmation link';
-    }
-  }
-}
-
-async function disconnectEmail() {
-  try {
-    const res = await fetch('/api/account/email', {
-      method: 'DELETE',
-      headers: { Authorization: `Bearer ${state.token}` },
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) return toast(data.error || 'Could not disconnect Gmail.', 'bad');
-    state.user = { ...state.user, ...data.user };
-    renderProfile();
-    toast('Gmail disconnected.');
-  } catch {
-    toast('Network error — try again.', 'bad');
-  }
-}
-
-async function gateEmailLink() {
-  const email = $('#emailAddr').value.trim();
-  const nickname = $('#nickname').value.trim();
-  const birthdate = $('#dob').value;
-  if (nickname.length < 2) return gateError('Pick a name with at least 2 characters.');
-  if (!birthdate) return gateError('Add your birthday to continue.');
-  if (!email) return gateError('Enter your Gmail address.');
-  if (!$('#agree').checked) return gateError('Please agree to the community rules to continue.');
-
-  const btn = $('#emailLinkBtn');
-  btn.disabled = true;
-  btn.textContent = 'Sending…';
-  gateError('');
-  try {
-    const res = await fetch('/api/email/start', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email, nickname, birthdate }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) return gateError(data.error || 'Could not send the confirmation email.');
-    gateError(`Confirmation sent to ${email}. Open the link in your Gmail to finish signing in.`);
-  } catch {
-    gateError('Network error — please try again.');
-  } finally {
-    btn.disabled = false;
-    btn.textContent = 'Send confirmation to Gmail';
-  }
-}
-
-async function confirmFromUrl() {
-  const params = new URLSearchParams(window.location.search);
-  const token = params.get('confirm');
-  if (!token) return false;
-  window.history.replaceState({}, '', window.location.pathname);
-  $('#gate').hidden = false;
-  $('#shell').hidden = true;
-  gateError('Confirming your Gmail…');
-  try {
-    const res = await fetch('/api/email/confirm', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ token }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      gateError(data.error || 'That confirmation link did not work — send a new one.');
-      return true;
-    }
-    rememberSession(data.token, data.user);
-    gateError('');
-    connect();
-    toast('Gmail confirmed — you will stay signed in on this device.');
-  } catch {
-    gateError('Network error — please try again.');
-  }
-  return true;
+    <div class="account-row">
+      <span class="account-badge">@</span>
+      <div class="account-meta"><strong>Gmail</strong><span>${esc(email)}</span></div>
+      <span class="pill">Confirmed</span>
+    </div>
+    <p class="fine">You log in with this Gmail and your password. Signing up sent a 6-digit code here to confirm it.</p>`;
 }
 
 /* ----------------------------------------------------------------- report */
@@ -1236,9 +1215,11 @@ function connect() {
 /* ------------------------------------------------------------------- init */
 
 function signOut() {
-  sessionStorage.removeItem(TOKEN_KEY);
-  try { localStorage.removeItem(REMEMBER_KEY); } catch { /* storage blocked */ }
-  state.token = null;
+  const token = state.token;
+  if (token) {
+    fetch('/api/auth/logout', { method: 'POST', headers: { Authorization: `Bearer ${token}` } }).catch(() => {});
+  }
+  clearSession();
   if (state.socket) {
     state.socket.removeAllListeners();
     state.socket.disconnect();
@@ -1263,7 +1244,11 @@ function wireUI() {
 
   $('#startBtn').addEventListener('click', startSearch);
   $('#cancelSearch').addEventListener('click', cancelSearch);
-  $('#emailLinkBtn').addEventListener('click', gateEmailLink);
+  for (const btn of $$('[data-auth-tab]')) btn.addEventListener('click', () => setAuthTab(btn.dataset.authTab));
+  $('#loginForm').addEventListener('submit', submitLogin);
+  $('#signupForm').addEventListener('submit', submitSignup);
+  $('#verifyForm').addEventListener('submit', submitCode);
+  $('#verifyBack').addEventListener('click', () => setAuthTab('signup'));
 
   $('#nextBtn').addEventListener('click', () => {
     if (state.socket?.connected) state.socket.emit('room:next');
@@ -1486,12 +1471,17 @@ wireUI();
     state.config.emailProvider = String(data.emailProvider || '');
   } catch { /* offline */ }
 
-  if (await confirmFromUrl()) return;
-
   if (state.token) {
-    connect();
-  } else {
-    $('#gate').hidden = false;
-    $('#shell').hidden = true;
+    let valid = false;
+    try {
+      const res = await fetch('/api/auth/me', { headers: { Authorization: `Bearer ${state.token}` } });
+      valid = res.ok;
+    } catch { valid = false; }
+    if (valid) {
+      connect();
+      return;
+    }
+    clearSession();
   }
+  showGate();
 })();
