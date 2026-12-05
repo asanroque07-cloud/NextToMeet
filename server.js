@@ -1119,9 +1119,19 @@ function conversationFor(a, b) {
   return conv;
 }
 
+function dmPreview(message) {
+  if (!message) return '';
+  if (message.deleted) return 'Message deleted';
+  if (message.kind === 'image') return 'Photo';
+  if (message.kind === 'video') return 'Video';
+  return String(message.text || '').slice(0, 140);
+}
+
 function serializeConversation(conv, meId) {
   const otherId = conv.members.find((m) => m !== meId);
-  const messages = db.messages.filter((m) => m.conversationId === conv.id);
+  const messages = db.messages.filter(
+    (m) => m.conversationId === conv.id && !(m.hiddenFor || []).includes(meId)
+  );
   const last = messages[messages.length - 1] || null;
   return {
     id: conv.id,
@@ -1361,10 +1371,14 @@ io.on('connection', (socket) => {
   socket.on('dm:history', ({ conversationId } = {}, cb) => {
     const conv = db.conversations[conversationId];
     if (!conv || !conv.members.includes(userId)) return ack(cb, { error: 'Chat not found.' });
-    ack(cb, { messages: db.messages.filter((m) => m.conversationId === conversationId).slice(-200) });
+    ack(cb, {
+      messages: db.messages
+        .filter((m) => m.conversationId === conversationId && !(m.hiddenFor || []).includes(userId))
+        .slice(-200),
+    });
   });
 
-  socket.on('dm:send', ({ conversationId, kind, text, url, mime } = {}, cb) => {
+  socket.on('dm:send', ({ conversationId, kind, text, url, mime, replyToId } = {}, cb) => {
     const conv = db.conversations[conversationId];
     if (!conv || !conv.members.includes(userId)) return ack(cb, { error: 'Chat not found.' });
 
@@ -1391,11 +1405,25 @@ io.on('connection', (socket) => {
       return ack(cb, { error: 'Unsupported message type.' });
     }
 
+    const quoted = replyToId
+      ? db.messages.find((m) => m.id === replyToId && m.conversationId === conversationId)
+      : null;
     const record = {
       id: id('m_'),
       conversationId,
       from: userId,
       ...message,
+      ...(quoted
+        ? {
+            reply: {
+              id: quoted.id,
+              from: quoted.from,
+              name: db.users[quoted.from]?.nickname || '',
+              kind: quoted.deleted ? 'deleted' : quoted.kind,
+              text: dmPreview(quoted),
+            },
+          }
+        : {}),
       at: Date.now(),
     };
     db.messages.push(record);
@@ -1404,6 +1432,100 @@ io.on('connection', (socket) => {
     persist();
 
     const otherId = conv.members.find((m) => m !== userId);
+    io.to('u:' + otherId).emit('dm:new', { message: record, conversationId });
+    socket.emit('dm:new', { message: record, conversationId });
+    ack(cb, { message: record });
+  });
+
+  const dmMessage = (conversationId, messageId, userId) => {
+    const conv = db.conversations[conversationId];
+    if (!conv || !conv.members.includes(userId)) return null;
+    const message = db.messages.find((m) => m.id === messageId && m.conversationId === conversationId);
+    return message ? { conv, message } : null;
+  };
+
+  const emitDmUpdate = (conv, message) => {
+    for (const memberId of conv.members) {
+      io.to('u:' + memberId).emit('dm:update', { message, conversationId: conv.id });
+    }
+  };
+
+  const retouchConversation = (conv) => {
+    const visible = db.messages.filter((m) => m.conversationId === conv.id);
+    conv.updatedAt = visible[visible.length - 1]?.at || conv.updatedAt;
+  };
+
+  socket.on('dm:edit', ({ conversationId, messageId, text } = {}, cb) => {
+    const found = dmMessage(conversationId, messageId, userId);
+    if (!found) return ack(cb, { error: 'That message is no longer available.' });
+    const { conv, message } = found;
+    if (message.from !== userId) return ack(cb, { error: 'You can only edit your own messages.' });
+    if (message.deleted) return ack(cb, { error: 'That message was deleted.' });
+    if (message.kind !== 'text') return ack(cb, { error: 'Only text messages can be edited.' });
+    const body = String(text || '').trim().slice(0, 2000);
+    if (!body) return ack(cb, { error: 'Message is empty.' });
+    message.text = body;
+    message.editedAt = Date.now();
+    persist();
+    emitDmUpdate(conv, message);
+    ack(cb, { message });
+  });
+
+  socket.on('dm:delete', ({ conversationId, messageId, scope } = {}, cb) => {
+    const found = dmMessage(conversationId, messageId, userId);
+    if (!found) return ack(cb, { error: 'That message is no longer available.' });
+    const { conv, message } = found;
+
+    if (scope === 'me') {
+      message.hiddenFor = message.hiddenFor || [];
+      if (!message.hiddenFor.includes(userId)) message.hiddenFor.push(userId);
+      persist();
+      socket.emit('dm:removed', { conversationId, messageId });
+      return ack(cb, { ok: true });
+    }
+
+    if (message.from !== userId) return ack(cb, { error: 'You can only delete your own messages for everyone.' });
+    if (!message.deleted) {
+      message.deleted = true;
+      message.deletedAt = Date.now();
+      message.text = '';
+      message.url = null;
+      message.mime = '';
+      delete message.reply;
+      persist();
+      retouchConversation(conv);
+      emitDmUpdate(conv, message);
+    }
+    ack(cb, { ok: true });
+  });
+
+  socket.on('dm:forward', ({ conversationId, messageId } = {}, cb) => {
+    const target = db.conversations[conversationId];
+    if (!target || !target.members.includes(userId)) return ack(cb, { error: 'Chat not found.' });
+    const source = db.messages.find((m) => m.id === messageId);
+    if (!source || source.deleted) return ack(cb, { error: 'That message is no longer available.' });
+    const sourceConv = db.conversations[source.conversationId];
+    if (!sourceConv || !sourceConv.members.includes(userId)) return ack(cb, { error: 'Chat not found.' });
+    if (!['text', 'image', 'video'].includes(source.kind)) {
+      return ack(cb, { error: 'That message cannot be forwarded.' });
+    }
+
+    const record = {
+      id: id('m_'),
+      conversationId,
+      from: userId,
+      kind: source.kind,
+      text: String(source.text || '').slice(0, 2000),
+      url: source.url || null,
+      mime: source.mime || '',
+      forwarded: true,
+      at: Date.now(),
+    };
+    db.messages.push(record);
+    target.updatedAt = record.at;
+    persist();
+
+    const otherId = target.members.find((m) => m !== userId);
     io.to('u:' + otherId).emit('dm:new', { message: record, conversationId });
     socket.emit('dm:new', { message: record, conversationId });
     ack(cb, { message: record });

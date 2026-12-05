@@ -375,7 +375,6 @@ input, select, textarea { font: inherit; color: inherit; }
   place-items: center;
 }
 .local-wrap video { width: 100%; height: 100%; object-fit: cover; transform: scaleX(-1); }
-.local-wrap video:not([srcObject]) { display: none; }
 .local-off { font-size: 0.68rem; color: var(--muted); text-align: center; padding: 0.4rem; }
 
 .media-note {
@@ -1177,3 +1176,111 @@ html[data-theme="light"] .room-chat { background: rgba(255, 250, 252, 0.94); }
 .account-switch:hover { border-color: var(--accent); }
 .account-switch .account-badge { width: 1.9rem; height: 1.9rem; font-size: 0.9rem; }
 .account-switch .account-meta small { color: var(--muted); font-size: 0.76rem; }
+
+/* ------------------------------------------- message actions & replies */
+
+.msg { position: relative; }
+.msg-menu {
+  position: absolute;
+  top: -8px;
+  right: -6px;
+  z-index: 2;
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  border: 1px solid var(--line-strong);
+  background: var(--panel-3);
+  color: var(--text);
+  font-size: 0.82rem;
+  line-height: 1;
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+.msg.mine .msg-menu { right: auto; left: -6px; }
+.msg:hover .msg-menu, .msg:focus-within .msg-menu { opacity: 1; }
+@media (hover: none) { .msg-menu { opacity: 0.55; } }
+
+.reply-quote {
+  display: grid;
+  gap: 0.1rem;
+  max-width: 100%;
+  padding: 0.3rem 0.55rem;
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  background: rgba(255, 214, 226, 0.07);
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+.reply-quote b { font-size: 0.7rem; color: var(--text); }
+.reply-quote span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.bubble.deleted {
+  background: rgba(255, 214, 226, 0.05);
+  border-style: dashed;
+  color: var(--muted);
+  font-style: italic;
+}
+.msg-flag { margin-left: 0.35rem; opacity: 0.85; }
+
+.compose-banner {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  margin: 0 1.05rem 0.4rem;
+  padding: 0.45rem 0.7rem;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 12px;
+  background: rgba(255, 214, 226, 0.06);
+}
+.compose-banner[hidden] { display: none; }
+.compose-banner-body { flex: 1; min-width: 0; display: grid; gap: 0.1rem; }
+.compose-banner-body strong { font-size: 0.74rem; }
+.compose-banner-body span {
+  font-size: 0.76rem;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sheet { align-items: end; padding: 0 0 0.6rem; }
+.sheet-card {
+  width: min(460px, 100%);
+  margin: 0 0.6rem;
+  padding: 0.85rem;
+  display: grid;
+  gap: 0.45rem;
+  border-radius: 20px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  box-shadow: var(--shadow);
+}
+.sheet-preview {
+  display: grid;
+  gap: 0.15rem;
+  padding: 0.5rem 0.7rem;
+  border-radius: 12px;
+  background: rgba(255, 214, 226, 0.06);
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+.sheet-preview b { font-size: 0.76rem; color: var(--text); }
+.sheet-preview span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sheet-actions { display: grid; gap: 0.3rem; }
+.sheet-action {
+  width: 100%;
+  text-align: left;
+  padding: 0.7rem 0.8rem;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+  color: var(--text);
+  font-size: 0.88rem;
+  font-weight: 600;
+}
+.sheet-action:hover { background: rgba(255, 214, 226, 0.1); }
+html[data-theme="light"] .sheet-preview { background: rgba(122, 42, 68, 0.06); }
+html[data-theme="light"] .reply-quote { background: rgba(122, 42, 68, 0.06); }

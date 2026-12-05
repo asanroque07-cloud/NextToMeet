@@ -66,6 +66,10 @@ const state = {
   typingTimer: null,
   addedIds: new Set(),
   reportTarget: null,
+  replyTo: null,
+  editing: null,
+  sheetMessage: null,
+  forwardMessage: null,
 };
 
 /* ------------------------------------------------------------------ theme */
@@ -524,6 +528,7 @@ function openConversation(convId) {
   if (!conv) return;
   state.activeConv = conv;
   state.unread[convId] = 0;
+  clearCompose();
   $('#chatsLayout').classList.add('thread-open');
   $('#threadEmpty').hidden = true;
   $('#threadBody').hidden = false;
@@ -543,6 +548,15 @@ function openConversation(convId) {
   $('#messageInput').focus();
 }
 
+function messagePreview(m) {
+  if (!m) return '';
+  if (m.deleted) return 'Message deleted';
+  if (m.kind === 'image') return '📷 Photo';
+  if (m.kind === 'video') return '🎬 Video';
+  if (m.kind === 'call') return m.text || 'Call';
+  return String(m.text || '');
+}
+
 function renderThread() {
   const conv = state.activeConv;
   if (!conv) return;
@@ -556,19 +570,118 @@ function renderThread() {
     .map((m) => {
       const mine = m.from === state.user.id;
       const side = mine ? 'mine' : 'theirs';
-      if (m.kind === 'call') {
+      if (m.kind === 'call' && !m.deleted) {
         return `<div class="msg system"><div class="bubble">📞 ${esc(m.text || 'Voice call')}</div></div>`;
       }
-      if (m.kind === 'image') {
-        return `<div class="msg ${side}"><div class="bubble media"><img src="${esc(m.url)}" alt="Photo from ${esc(conv.partner.nickname)}" loading="lazy"></div><span class="msg-time">${clockTime(m.at)}</span></div>`;
+      const quote = m.reply && !m.deleted
+        ? `<div class="reply-quote"><b>${esc(m.reply.from === state.user.id ? 'You' : (m.reply.name || conv.partner.nickname))}</b><span>${esc(m.reply.text || '')}</span></div>`
+        : '';
+      let bubble;
+      if (m.deleted) {
+        bubble = '<div class="bubble deleted">This message was deleted</div>';
+      } else if (m.kind === 'image') {
+        bubble = `<div class="bubble media"><img src="${esc(m.url)}" alt="Photo from ${esc(conv.partner.nickname)}" loading="lazy"></div>`;
+      } else if (m.kind === 'video') {
+        bubble = `<div class="bubble media"><video src="${esc(m.url)}" controls playsinline preload="metadata"></video></div>`;
+      } else {
+        bubble = `<div class="bubble">${esc(m.text)}</div>`;
       }
-      if (m.kind === 'video') {
-        return `<div class="msg ${side}"><div class="bubble media"><video src="${esc(m.url)}" controls playsinline preload="metadata"></video></div><span class="msg-time">${clockTime(m.at)}</span></div>`;
-      }
-      return `<div class="msg ${side}"><div class="bubble">${esc(m.text)}</div><span class="msg-time">${clockTime(m.at)}</span></div>`;
+      const flags = `${m.forwarded && !m.deleted ? '<span class="msg-flag">Forwarded</span>' : ''}${m.editedAt && !m.deleted ? '<span class="msg-flag">Edited</span>' : ''}`;
+      return `<div class="msg ${side}" data-mid="${esc(m.id)}">
+        <button class="msg-menu" type="button" data-msg-menu="${esc(m.id)}" aria-label="Message options">⋯</button>
+        ${quote}${bubble}<span class="msg-time">${clockTime(m.at)}${flags}</span>
+      </div>`;
     })
     .join('');
   box.scrollTop = box.scrollHeight;
+}
+
+function clearCompose() {
+  state.replyTo = null;
+  state.editing = null;
+  const banner = $('#composeBanner');
+  if (banner) banner.hidden = true;
+  const send = $('#composer .send');
+  if (send) send.textContent = 'Send';
+}
+
+function showComposeBanner(title, preview) {
+  const banner = $('#composeBanner');
+  if (!banner) return;
+  $('#composeTitle').textContent = title;
+  $('#composePreview').textContent = preview;
+  banner.hidden = false;
+}
+
+function startReply(message) {
+  state.editing = null;
+  state.replyTo = message;
+  const conv = state.activeConv;
+  const who = message.from === state.user.id ? 'yourself' : conv.partner.nickname;
+  showComposeBanner(`Replying to ${who}`, messagePreview(message));
+  $('#messageInput').focus();
+}
+
+function startEdit(message) {
+  state.replyTo = null;
+  state.editing = message;
+  showComposeBanner('Editing message', messagePreview(message));
+  const input = $('#messageInput');
+  input.value = message.text || '';
+  input.focus();
+  const send = $('#composer .send');
+  if (send) send.textContent = 'Save';
+}
+
+function openMessageSheet(messageId) {
+  const conv = state.activeConv;
+  const list = state.messages[conv?.id] || [];
+  const message = list.find((m) => m.id === messageId);
+  if (!conv || !message) return;
+  state.sheetMessage = message;
+  const mine = message.from === state.user.id;
+  const actions = [];
+  if (!message.deleted) actions.push(['reply', '↩️ Reply']);
+  if (!message.deleted && message.kind !== 'call') actions.push(['forward', '➡️ Forward']);
+  if (mine && !message.deleted && message.kind === 'text') actions.push(['edit', '✏️ Edit']);
+  actions.push(['del-me', '🗑️ Delete for me']);
+  if (mine && !message.deleted) actions.push(['del-all', '🚫 Delete for everyone']);
+  $('#msgSheetPreview').innerHTML = `<b>${esc(mine ? 'You' : conv.partner.nickname)}</b><span>${esc(messagePreview(message))}</span>`;
+  $('#msgSheetActions').innerHTML = actions
+    .map(([action, label]) => `<button class="sheet-action" type="button" data-sheet-action="${action}">${label}</button>`)
+    .join('');
+  $('#msgSheet').hidden = false;
+}
+
+function openForward(message) {
+  state.forwardMessage = message;
+  const list = $('#forwardList');
+  list.innerHTML = state.conversations.length
+    ? state.conversations
+        .map((conv) => `<button class="conv" type="button" data-forward="${conv.id}">
+          ${avatarHTML(conv.partner)}
+          <span class="conv-main">
+            <span class="conv-top"><strong>${esc(conv.partner.nickname)}</strong></span>
+            <span class="conv-last">${esc(previewText(conv.last))}</span>
+          </span>
+        </button>`)
+        .join('')
+    : '<p class="empty">Add someone to your chats first.</p>';
+  $('#forwardModal').hidden = false;
+}
+
+function deleteForMe(message) {
+  const conv = state.activeConv;
+  if (!conv) return;
+  state.socket.emit('dm:delete', { conversationId: conv.id, messageId: message.id, scope: 'me' }, (res) => {
+    if (res?.error) return toast(res.error, 'bad');
+    const list = state.messages[conv.id] || [];
+    const index = list.findIndex((m) => m.id === message.id);
+    if (index >= 0) list.splice(index, 1);
+    conv.last = list[list.length - 1] || null;
+    renderThread();
+    renderConversations();
+  });
 }
 
 function openChatsMobile() {
@@ -1396,6 +1509,35 @@ function connect() {
     state.typingTimer = setTimeout(() => { row.hidden = true; }, 2600);
   });
 
+  socket.on('dm:update', ({ message, conversationId }) => {
+    if (!message || !conversationId) return;
+    const conv = state.conversations.find((c) => c.id === conversationId);
+    const list = state.messages[conversationId] || (state.messages[conversationId] = []);
+    const index = list.findIndex((m) => m.id === message.id);
+    if (index >= 0) list[index] = message;
+    else list.push(message);
+    if (conv) {
+      conv.last = list[list.length - 1] || null;
+      conv.updatedAt = message.at || conv.updatedAt;
+      sortConversations();
+      renderConversations();
+    }
+    if (state.editing?.id === message.id && message.deleted) clearCompose();
+    if (state.activeConv?.id === conversationId) renderThread();
+  });
+
+  socket.on('dm:removed', ({ conversationId, messageId }) => {
+    const list = state.messages[conversationId] || [];
+    const index = list.findIndex((m) => m.id === messageId);
+    if (index >= 0) list.splice(index, 1);
+    const conv = state.conversations.find((c) => c.id === conversationId);
+    if (conv) {
+      conv.last = list[list.length - 1] || null;
+      renderConversations();
+    }
+    if (state.activeConv?.id === conversationId) renderThread();
+  });
+
   socket.on('presence', ({ userId, online }) => {
     const conv = state.conversations.find((c) => c.partner?.id === userId);
     if (!conv) return;
@@ -1698,9 +1840,100 @@ function wireUI() {
     const input = $('#messageInput');
     const text = input.value.trim();
     if (!text) return;
+
+    if (state.editing) {
+      const messageId = state.editing.id;
+      const conversationId = state.activeConv?.id;
+      input.value = '';
+      clearCompose();
+      if (conversationId) {
+        state.socket.emit('dm:edit', { conversationId, messageId, text }, (res) => {
+          if (res?.error) toast(res.error, 'bad');
+        });
+      }
+      return;
+    }
+
+    const replyToId = state.replyTo?.id || null;
     input.value = '';
-    sendChat({ kind: 'text', text });
+    clearCompose();
+    sendChat({ kind: 'text', text, replyToId });
     $('#typingRow').hidden = true;
+  });
+
+  $('#composeCancel').addEventListener('click', () => {
+    if (state.editing) $('#messageInput').value = '';
+    clearCompose();
+  });
+
+  $('#msgSheetCancel').addEventListener('click', () => { $('#msgSheet').hidden = true; });
+  $('#msgSheet').addEventListener('click', (e) => {
+    if (e.target === $('#msgSheet')) $('#msgSheet').hidden = true;
+  });
+  $('#msgSheetActions').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-sheet-action]');
+    if (!btn) return;
+    const message = state.sheetMessage;
+    const action = btn.dataset.sheetAction;
+    $('#msgSheet').hidden = true;
+    if (!message) return;
+    if (action === 'reply') startReply(message);
+    else if (action === 'edit') startEdit(message);
+    else if (action === 'forward') openForward(message);
+    else if (action === 'del-me') deleteForMe(message);
+    else if (action === 'del-all') {
+      const conv = state.activeConv;
+      if (!conv) return;
+      state.socket.emit('dm:delete', { conversationId: conv.id, messageId: message.id, scope: 'all' }, (res) => {
+        if (res?.error) toast(res.error, 'bad');
+      });
+    }
+  });
+
+  $('#forwardCancel').addEventListener('click', () => { $('#forwardModal').hidden = true; });
+  $('#forwardModal').addEventListener('click', (e) => {
+    if (e.target === $('#forwardModal')) $('#forwardModal').hidden = true;
+  });
+  $('#forwardList').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-forward]');
+    if (!btn) return;
+    const conv = state.conversations.find((c) => c.id === btn.dataset.forward);
+    const message = state.forwardMessage;
+    if (!conv || !message) return;
+    $('#forwardModal').hidden = true;
+    state.socket.emit('dm:forward', { conversationId: conv.id, messageId: message.id }, (res) => {
+      if (res?.error) return toast(res.error, 'bad');
+      toast(`Forwarded to ${conv.partner.nickname}.`);
+    });
+  });
+
+  $('#messages').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-msg-menu]');
+    if (!btn) return;
+    e.preventDefault();
+    openMessageSheet(btn.dataset.msgMenu);
+  });
+
+  let pressTimer = null;
+  const stopPress = () => { clearTimeout(pressTimer); pressTimer = null; };
+  $('#messages').addEventListener('pointerdown', (e) => {
+    if (e.target.closest('[data-msg-menu]')) return;
+    const row = e.target.closest('.msg[data-mid]');
+    if (!row) return;
+    stopPress();
+    pressTimer = setTimeout(() => {
+      pressTimer = null;
+      openMessageSheet(row.dataset.mid);
+    }, 480);
+  });
+  for (const ev of ['pointerup', 'pointerleave', 'pointercancel', 'pointermove']) {
+    $('#messages').addEventListener(ev, stopPress);
+  }
+  $('#messages').addEventListener('contextmenu', (e) => {
+    const row = e.target.closest('.msg[data-mid]');
+    if (!row) return;
+    e.preventDefault();
+    openMessageSheet(row.dataset.mid);
   });
 
   $('#messageInput').addEventListener('input', () => {

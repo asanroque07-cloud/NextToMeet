@@ -332,6 +332,13 @@
             </header>
             <div class="messages" id="messages"></div>
             <div class="typing" id="typingRow" hidden>typing…</div>
+            <div class="compose-banner" id="composeBanner" hidden>
+              <div class="compose-banner-body">
+                <strong id="composeTitle">Replying</strong>
+                <span id="composePreview"></span>
+              </div>
+              <button class="policy-close" type="button" id="composeCancel" aria-label="Cancel">&times;</button>
+            </div>
             <form class="composer" id="composer">
               <button type="button" class="icon-btn" id="attachImage" title="Send an image" aria-label="Send an image"></button>
               <button type="button" class="icon-btn" id="attachVideo" title="Send a video" aria-label="Send a video"></button>
@@ -450,6 +457,25 @@
     <div class="friend-list" id="friendRequestList"></div>
     <div class="row end">
       <button class="btn ghost" type="button" id="friendsClose">Close</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal sheet" id="msgSheet" hidden>
+  <div class="sheet-card">
+    <div class="sheet-preview" id="msgSheetPreview"></div>
+    <div class="sheet-actions" id="msgSheetActions"></div>
+    <button class="btn ghost" type="button" id="msgSheetCancel">Cancel</button>
+  </div>
+</div>
+
+<div class="modal" id="forwardModal" hidden>
+  <div class="modal-card">
+    <h2>Forward to</h2>
+    <p class="hint">Pick a chat to send a copy of this message.</p>
+    <div class="friend-list" id="forwardList"></div>
+    <div class="row end">
+      <button class="btn ghost" type="button" id="forwardCancel">Cancel</button>
     </div>
   </div>
 </div>
