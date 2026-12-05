@@ -307,6 +307,29 @@ function parseSender(value) {
   return { name: 'Next To Meet', email: String(value).trim() };
 }
 
+function looksLikeEmail(value) {
+  return /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(String(value || '').trim());
+}
+
+// EMAIL_FROM should be "Name <address>". If it only holds a name, Gmail still needs
+// a From address, so fall back to the account the refresh token belongs to.
+let gmailSelfCache = '';
+
+async function gmailSender(token) {
+  const sender = parseSender(EMAIL_FROM);
+  if (looksLikeEmail(sender.email)) return sender;
+  if (!gmailSelfCache) {
+    try {
+      const res = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/profile', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && looksLikeEmail(data.emailAddress)) gmailSelfCache = data.emailAddress;
+    } catch { /* keep the configured value */ }
+  }
+  return { name: sender.name, email: gmailSelfCache || sender.email };
+}
+
 let gmailTokenCache = { token: '', expiresAt: 0 };
 
 async function gmailAccessToken() {
@@ -332,8 +355,8 @@ async function gmailAccessToken() {
   return gmailTokenCache.token;
 }
 
-function gmailRaw({ to, subject, text, html }) {
-  const sender = parseSender(EMAIL_FROM);
+function gmailRaw({ to, subject, text, html, sender: chosen }) {
+  const sender = chosen || parseSender(EMAIL_FROM);
   const boundary = `ntm-${crypto.randomBytes(10).toString('hex')}`;
   const wrap = (value) => Buffer.from(value).toString('base64').replace(/(.{76})/g, '$1\r\n');
   const mime = [
@@ -361,10 +384,11 @@ function gmailRaw({ to, subject, text, html }) {
 
 async function sendWithGmail({ to, subject, html, text }) {
   const token = await gmailAccessToken();
+  const sender = await gmailSender(token);
   const res = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', {
     method: 'POST',
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ raw: gmailRaw({ to, subject, text, html }) }),
+    body: JSON.stringify({ raw: gmailRaw({ to, subject, text, html, sender }) }),
   });
   if (!res.ok) {
     const detail = await res.text().catch(() => '');
