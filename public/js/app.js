@@ -875,6 +875,13 @@ function authError(sel, message) {
   if (node) node.textContent = message || '';
 }
 
+// Keep the mail provider's own explanation next to the friendly message so a
+// rejected send says why instead of just "could not be sent".
+function mailProblem(data) {
+  const base = data?.error || 'The code email could not be sent.';
+  return data?.detail ? `${base} (${data.detail})` : base;
+}
+
 async function postJson(url, body, token) {
   const res = await fetch(url, {
     method: 'POST',
@@ -933,7 +940,7 @@ async function submitSignup(event) {
       agree: true,
     };
     const { ok, data } = await postJson('/api/auth/signup', payload);
-    if (!ok) return authError('#gateErr', data.error || 'Could not create the account.');
+    if (!ok) return authError('#gateErr', mailProblem(data));
     state.pendingEmail = data.email || payload.email;
     openCodeStep(state.pendingEmail);
   } catch {
@@ -985,7 +992,7 @@ async function resendCode() {
   btn.textContent = 'Sending…';
   try {
     const { ok, data } = await postJson('/api/auth/resend', { email: state.pendingEmail });
-    if (!ok) return authError('#verifyErr', data.error || 'Could not send the code again.');
+    if (!ok) return authError('#verifyErr', mailProblem(data));
     $('#verifyHint').textContent = `A new 6-digit code is on its way to ${state.pendingEmail}. Check Spam and Promotions too.`;
     toast('New code sent — give it a minute.');
   } catch {

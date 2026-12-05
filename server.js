@@ -349,6 +349,110 @@ function emailConfigured() {
   return Boolean(EMAIL_PROVIDER);
 }
 
+/* ----------------------------------------------------- email diagnostics */
+// Sending is the one step that can fail without any trace in the UI: Gmail can
+// reject the call, or accept it and bounce the message minutes later to the
+// sender's inbox. Both are recorded here and reported from /api/config.
+
+const emailLog = []; // newest last, last 20 attempts
+let gmailScopeCache = '';
+
+function maskEmail(value) {
+  return String(value || '').replace(/^(.{1,3}).*(@.*)$/, '$1***$2');
+}
+
+function recordEmail({ to, ok, status = 0, id = '', error = '' }) {
+  emailLog.push({
+    at: Date.now(),
+    to: maskEmail(to),
+    ok: Boolean(ok),
+    status,
+    id: String(id || '').slice(0, 80),
+    error: String(error || '').slice(0, 300),
+  });
+  if (emailLog.length > 20) emailLog.shift();
+}
+
+// Pull the plain-text body out of a Gmail message payload.
+function messageText(payload) {
+  if (!payload) return '';
+  const chunks = [];
+  const walk = (part) => {
+    if (!part) return;
+    if (part.body?.data && String(part.mimeType || '').startsWith('text/')) {
+      try { chunks.push(Buffer.from(part.body.data, 'base64url').toString('utf8')); } catch { /* skip */ }
+    }
+    for (const child of part.parts || []) walk(child);
+  };
+  walk(payload);
+  return chunks.join('\n');
+}
+
+function bounceReason(text, snippet) {
+  const lines = String(text || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const hit = lines.find((l) => /(5\.\d\.\d|550|551|552|553|554|does not exist|address not found|blocked|spam|quota)/i.test(l));
+  return String(hit || snippet || 'no reason in the bounce').slice(0, 240);
+}
+
+let emailProbeCache = { at: 0, value: null };
+
+async function emailProbe() {
+  if (emailProbeCache.value && Date.now() - emailProbeCache.at < 60000) return emailProbeCache.value;
+  const value = {
+    provider: EMAIL_PROVIDER,
+    from: EMAIL_FROM,
+    token: GMAIL_READY ? 'not tried' : 'n/a',
+    scopes: gmailScopeCache,
+    sender: '',
+    tokenError: '',
+    bouncesReadable: false,
+    bouncesError: '',
+    bounces: [],
+    recent: emailLog.slice(-10),
+  };
+
+  if (GMAIL_READY) {
+    try {
+      const token = await gmailAccessToken();
+      value.token = 'ok';
+      value.scopes = gmailScopeCache || value.scopes;
+      const sender = await gmailSender(token);
+      value.sender = sender.email;
+      if (!looksLikeEmail(sender.email)) {
+        value.tokenError = 'No usable From address: set EMAIL_FROM to "Name <address>" or give the token a gmail profile scope.';
+      }
+
+      // Bounces arrive as mail from mailer-daemon in the sending account's own
+      // inbox, so they can only be read with a read scope on the token.
+      const query = encodeURIComponent('from:mailer-daemon@googlemail.com newer_than:3d');
+      const listRes = await fetch(`https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=5&q=${query}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (listRes.ok) {
+        const list = await listRes.json().catch(() => ({}));
+        value.bouncesReadable = true;
+        for (const msg of (list.messages || []).slice(0, 5)) {
+          const one = await fetch(`https://gmail.googleapis.com/gmail/v1/users/me/messages/${msg.id}?format=full`, {
+            headers: { Authorization: `Bearer ${token}` },
+          });
+          if (!one.ok) continue;
+          const data = await one.json().catch(() => ({}));
+          const reason = bounceReason(messageText(data.payload), data.snippet || '');
+          if (reason && !/no reason in the bounce/i.test(reason)) value.bounces.push({ id: msg.id, reason });
+        }
+      } else {
+        value.bouncesError = `Could not read bounces: Gmail returned ${listRes.status}. The refresh token needs the gmail.readonly scope (re-run the OAuth Playground with gmail.send AND .../auth/gmail.readonly ticked).`;
+      }
+    } catch (err) {
+      value.token = 'failed';
+      value.tokenError = String(err.message || err).slice(0, 240);
+    }
+  }
+
+  emailProbeCache = { at: Date.now(), value };
+  return value;
+}
+
 function parseSender(value) {
   const m = String(value).match(/^\s*(.*?)\s*<([^>]+)>\s*$/);
   if (m) return { name: m[1] || 'Next To Meet', email: m[2].trim() };
@@ -396,6 +500,9 @@ async function gmailAccessToken() {
   if (!res.ok || !data.access_token) {
     throw new Error(data.error_description || data.error || `Google token exchange failed (${res.status})`);
   }
+  // A refresh response carries the scopes actually granted, which is how the
+  // probe knows whether bounces (gmail.readonly) can be read at all.
+  if (data.scope) gmailScopeCache = String(data.scope);
   gmailTokenCache = {
     token: data.access_token,
     expiresAt: Date.now() + (Number(data.expires_in) || 3500) * 1000,
@@ -436,29 +543,54 @@ function gmailRaw({ to, subject, text, html, sender: chosen }) {
   return Buffer.from(mime).toString('base64url');
 }
 
+// Resolves to { ok } or { ok: false, status, error } so the auth routes can
+// show the real reason instead of a generic "could not be sent".
 async function sendWithGmail({ to, subject, html, text }) {
-  const token = await gmailAccessToken();
+  let token;
+  try {
+    token = await gmailAccessToken();
+  } catch (err) {
+    return { ok: false, status: 0, error: `Google token exchange failed: ${String(err.message || err).slice(0, 200)}` };
+  }
   const sender = await gmailSender(token);
-  const res = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ raw: gmailRaw({ to, subject, text, html, sender }) }),
-  });
+  if (!looksLikeEmail(sender.email)) {
+    return {
+      ok: false,
+      status: 0,
+      error: 'No From address: EMAIL_FROM is not "Name <address>" and the token cannot read the Gmail profile. Set EMAIL_FROM on Render.',
+    };
+  }
+  let res;
+  try {
+    res = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ raw: gmailRaw({ to, subject, text, html, sender }) }),
+    });
+  } catch (err) {
+    return { ok: false, status: 0, error: `Could not reach the Gmail API: ${String(err.message || err).slice(0, 200)}` };
+  }
   const body = await res.text().catch(() => '');
   if (!res.ok) {
+    let reason = body;
+    try {
+      const parsed = JSON.parse(body);
+      reason = parsed.error?.message || parsed.error || body;
+    } catch { /* plain text body */ }
+    const error = `Gmail ${res.status}: ${String(reason || '').slice(0, 240)}`;
     if (res.status === 401 || res.status === 403) {
-      console.warn('Gmail rejected the send — check the OAuth client, the Gmail API scope and that the refresh token is current:', body.slice(0, 300));
+      console.warn('Gmail rejected the send — check the OAuth client, the gmail.send scope and that the refresh token is current:', error);
     } else {
-      console.warn('Gmail send failed', res.status, body.slice(0, 300));
+      console.warn('Gmail send failed', error);
     }
-    return false;
+    return { ok: false, status: res.status, error };
   }
   // An id here only means Gmail accepted the message; a later bounce is not
-  // visible from the API, so log it against the recipient for delivery issues.
+  // visible from the send response, so the probe reads the sender's inbox.
   let messageId = '';
   try { messageId = JSON.parse(body)?.id || ''; } catch { /* not JSON */ }
-  console.log('Gmail accepted', to, messageId ? `id=${messageId}` : '');
-  return true;
+  console.log('Gmail accepted', maskEmail(to), messageId ? `id=${messageId}` : '');
+  return { ok: true, status: res.status, id: messageId };
 }
 
 async function sendWithMailjet({ to, subject, html, text }) {
@@ -482,6 +614,7 @@ async function sendWithMailjet({ to, subject, html, text }) {
   });
   if (!res.ok) {
     const detail = await res.text().catch(() => '');
+    const error = `Mailjet ${res.status}: ${detail.slice(0, 240)}`;
     if (res.status === 401) {
       console.warn('Mailjet auth failed — check MAILJET_API_KEY and MAILJET_SECRET_KEY');
     } else if (res.status === 400) {
@@ -489,9 +622,9 @@ async function sendWithMailjet({ to, subject, html, text }) {
     } else {
       console.warn('Mailjet send failed', res.status, detail.slice(0, 300));
     }
-    return false;
+    return { ok: false, status: res.status, error };
   }
-  return true;
+  return { ok: true, status: res.status };
 }
 
 function normalizeEmail(value) {
@@ -532,34 +665,41 @@ function codeEmail({ to, name, code }) {
 }
 
 async function sendMail({ to, subject, text, html }) {
+  let result;
   try {
     if (EMAIL_PROVIDER === 'console') {
       // Local development only: no mail provider configured, print instead.
-      console.log(`[dev email] to ${to}\n${text}\n`);
-      return true;
+      console.log(`[dev email] to ${maskEmail(to)}\n${text}\n`);
+      result = { ok: true, status: 0 };
+    } else if (EMAIL_PROVIDER === 'gmail') {
+      result = await sendWithGmail({ to, subject, text, html });
+    } else if (EMAIL_PROVIDER === 'mailjet') {
+      result = await sendWithMailjet({ to, subject, text, html });
+    } else if (RESEND_API_KEY) {
+      const res = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${RESEND_API_KEY}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ from: EMAIL_FROM, to: [to], subject, html, text }),
+      });
+      if (res.ok) {
+        result = { ok: true, status: res.status };
+      } else {
+        const detail = await res.text().catch(() => '');
+        console.warn('Resend send failed', res.status, detail.slice(0, 300));
+        result = { ok: false, status: res.status, error: `Resend ${res.status}: ${detail.slice(0, 240)}` };
+      }
+    } else {
+      result = { ok: false, status: 0, error: 'No email provider is configured on the server.' };
     }
-    if (EMAIL_PROVIDER === 'gmail') return await sendWithGmail({ to, subject, text, html });
-    if (EMAIL_PROVIDER === 'mailjet') return await sendWithMailjet({ to, subject, text, html });
-    if (!RESEND_API_KEY) return false;
-
-    const res = await fetch('https://api.resend.com/emails', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${RESEND_API_KEY}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ from: EMAIL_FROM, to: [to], subject, html, text }),
-    });
-    if (!res.ok) {
-      const detail = await res.text().catch(() => '');
-      console.warn('Resend send failed', res.status, detail.slice(0, 300));
-      return false;
-    }
-    return true;
   } catch (err) {
     console.warn('Email send error', err.message);
-    return false;
+    result = { ok: false, status: 0, error: String(err.message || err).slice(0, 240) };
   }
+  recordEmail({ to, ok: result.ok, status: result.status, id: result.id, error: result.error });
+  return result;
 }
 
 async function newSessionFor(user) {
@@ -652,9 +792,13 @@ app.post('/api/auth/signup', async (req, res) => {
   }
 
   const sent = await sendMail(codeEmail({ to: email, name, code }));
-  if (!sent) {
+  if (!sent.ok) {
     await deleteCode(email);
-    return authError(res, 502, 'The code email could not be sent — try again.');
+    // The provider's own words, so a rejected send is not a mystery.
+    return authError(res, 502, 'The code email could not be sent — try again.', {
+      detail: sent.error || '',
+      emailStatus: sent.status || 0,
+    });
   }
 
   const payload = { pending: true, email };
@@ -686,7 +830,12 @@ app.post('/api/auth/resend', async (req, res) => {
   if (!stored) return authError(res, 502, 'Sign-up storage is not reachable — try again in a minute.');
 
   const sent = await sendMail(codeEmail({ to: email, name: row.name, code }));
-  if (!sent) return authError(res, 502, 'The code email could not be sent — try again.');
+  if (!sent.ok) {
+    return authError(res, 502, 'The code email could not be sent — try again.', {
+      detail: sent.error || '',
+      emailStatus: sent.status || 0,
+    });
+  }
   resendAt.set(email, Date.now());
 
   const payload = { pending: true, email };
@@ -811,6 +960,9 @@ app.post('/api/upload', express.raw({ type: () => true, limit: '30mb' }), (req, 
 app.get('/api/config', async (_req, res) => res.json({
   emailReady: emailConfigured(),
   emailProvider: EMAIL_PROVIDER,
+  // Token state, the From address actually used, the last sends and any
+  // bounce notifications found in the sending inbox.
+  emailProbe: await emailProbe(),
   supabase: supabaseConfigured(),
   supabaseKeyRole: SUPABASE_KEY_ROLE,
   supabaseProbe: await supaProbe(),
