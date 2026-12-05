@@ -114,7 +114,14 @@ async function supaProbe() {
       const parsed = JSON.parse(text);
       detail = parsed.code || parsed.message || '';
     } catch { detail = text; }
-    return { ok: false, status: res.status, detail: String(detail).slice(0, 140) };
+    const report = { ok: false, status: res.status, detail: String(detail).slice(0, 140) };
+    const all = `${report.detail} ${text}`;
+    if (res.status === 403 && /42501|permission denied/i.test(all)) {
+      report.hint = 'The Supabase key is not the service/secret key — copy the "secret" (service_role) key, not anon/publishable.';
+    } else if (res.status === 401 || res.status === 403) {
+      report.hint = 'Supabase rejected the key. Check SUPABASE_SERVICE_ROLE_KEY and that the latest deploy is live.';
+    }
+    return report;
   } catch (err) {
     return { ok: false, error: String(err.message || err).slice(0, 140) };
   }
