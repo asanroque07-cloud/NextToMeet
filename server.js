@@ -99,6 +99,24 @@ async function supa(pathname, { method = 'GET', body, prefer } = {}) {
   }
 }
 
+// Which role the configured key carries. No secret is exposed: only the label
+// (secret / publishable / the role inside a legacy JWT), which is what decides
+// whether RLS lets the app through.
+function supabaseKeyRole() {
+  if (!SUPABASE_KEY) return 'missing';
+  if (SUPABASE_KEY.startsWith('sb_secret_')) return 'secret';
+  if (SUPABASE_KEY.startsWith('sb_publishable_')) return 'publishable';
+  if (SUPABASE_KEY.startsWith('eyJ')) {
+    try {
+      const payload = JSON.parse(Buffer.from(SUPABASE_KEY.split('.')[1], 'base64url').toString('utf8'));
+      return `jwt:${payload.role || 'unknown'}`;
+    } catch { return 'jwt:unreadable'; }
+  }
+  return 'unknown';
+}
+
+const SUPABASE_KEY_ROLE = supabaseKeyRole();
+
 // Lets /api/config say *why* Supabase is unusable instead of failing silently:
 // a missing table, a rejected key and a wrong URL all look identical from the UI.
 async function supaProbe() {
@@ -749,6 +767,7 @@ app.get('/api/config', async (_req, res) => res.json({
   emailReady: emailConfigured(),
   emailProvider: EMAIL_PROVIDER,
   supabase: supabaseConfigured(),
+  supabaseKeyRole: SUPABASE_KEY_ROLE,
   supabaseProbe: await supaProbe(),
 }));
 

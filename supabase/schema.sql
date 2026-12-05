@@ -36,6 +36,14 @@ create index if not exists ntm_codes_expires_idx on public.ntm_codes(expires_at)
 
 -- No public access: the app talks to these tables with the service role key,
 -- which bypasses row level security.
+-- The app talks to these tables as service_role, which bypasses RLS but still
+-- needs privileges on the tables. Without the grants below, every request fails
+-- with 42501 "permission denied for table".
+grant usage on schema public to service_role;
+grant select, insert, update, delete on public.ntm_users to service_role;
+grant select, insert, update, delete on public.ntm_sessions to service_role;
+grant select, insert, update, delete on public.ntm_codes to service_role;
+
 alter table public.ntm_users enable row level security;
 alter table public.ntm_sessions enable row level security;
 alter table public.ntm_codes enable row level security;
