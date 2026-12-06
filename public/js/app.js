@@ -78,6 +78,8 @@ const state = {
   friendProfile: null,
   groupPicked: new Set(),
   posts: [],
+  postDraft: null,
+  postDraftUrl: null,
   cinema: false,
 };
 
@@ -391,11 +393,20 @@ function renderMeet() {
     }
     $('#partnerBadge').innerHTML = `${avatarHTML(partner)}<span>${esc(partner.nickname)} <small>· ${partner.age}</small></span>`;
     const addBtn = $('#addBtn');
-    const added = state.addedIds.has(partner.id) || state.conversations.some((c) => c.partner?.id === partner.id);
-    addBtn.innerHTML = added ? icons.userCheck : icons.userPlus;
-    addBtn.classList.toggle('added', added);
-    addBtn.disabled = added;
-    addBtn.title = added ? 'Already in your chats' : 'Add to my chats';
+    const isFriend = state.friends.has(partner.id);
+    const sent = state.friendSent.has(partner.id);
+    const incoming = state.friendRequests.some((r) => r.from?.id === partner.id);
+    addBtn.innerHTML = isFriend || sent ? icons.userCheck : icons.userPlus;
+    addBtn.classList.toggle('added', isFriend || sent);
+    addBtn.disabled = isFriend || sent;
+    addBtn.title = isFriend
+      ? 'Friends'
+      : sent
+        ? 'Friend request sent'
+        : incoming
+          ? 'They sent you a friend request — open requests to accept'
+          : 'Add as a friend';
+    addBtn.setAttribute('aria-label', addBtn.title);
     syncMediaButtons();
   }
 }
@@ -787,7 +798,11 @@ async function uploadFile(file) {
   const type = file.type || 'application/octet-stream';
   const res = await fetch('/api/upload', {
     method: 'POST',
-    headers: { Authorization: `Bearer ${state.token}`, 'X-File-Type': type },
+    headers: {
+      Authorization: `Bearer ${state.token}`,
+      'X-File-Type': type,
+      'X-File-Name': encodeURIComponent(file.name || 'file'),
+    },
     body: file,
   });
   const data = await res.json().catch(() => ({}));
@@ -1093,7 +1108,12 @@ function sendFriendRequest(userId) {
     if (res?.error) return toast(res.error, 'bad');
     state.friendSent.add(userId);
     state.friendResults = state.friendResults.map((u) => (u.id === userId ? { ...u, requested: true } : u));
+    if (state.friendProfile?.id === userId) {
+      state.friendProfile = { ...state.friendProfile, requested: true };
+    }
     renderFriendSearchResults();
+    renderFriendProfile();
+    renderMeet();
     toast('Friend request sent.');
   });
 }
@@ -1128,13 +1148,62 @@ function renderFriendProfile() {
     ? new Date(p.joinedAt).toLocaleDateString([], { month: 'short', year: 'numeric' })
     : '—';
   $('#friendProfileErr').textContent = '';
+
   const msg = $('#friendProfileMessage');
-  if (msg) msg.textContent = p.friend ? 'Message' : 'Message';
+  if (!msg) return;
+  const isFriend = Boolean(p.friend) || state.friends.has(p.id);
+  const incoming = Boolean(p.incomingRequestId) || state.friendRequests.some((r) => r.from?.id === p.id);
+  const requested = Boolean(p.requested) || state.friendSent.has(p.id);
+  msg.classList.toggle('ghost', !isFriend);
+  if (isFriend) {
+    msg.textContent = 'Message';
+    msg.disabled = false;
+    msg.dataset.profileAction = 'message';
+    msg.title = 'Open a chat with them';
+  } else if (incoming) {
+    msg.textContent = 'Accept request';
+    msg.disabled = false;
+    msg.dataset.profileAction = 'accept';
+    msg.title = 'Accept their friend request to start chatting';
+  } else if (requested) {
+    msg.textContent = 'Request sent';
+    msg.disabled = true;
+    msg.dataset.profileAction = 'requested';
+    msg.title = 'You can message them once they accept';
+  } else {
+    msg.textContent = 'Add friend';
+    msg.disabled = false;
+    msg.dataset.profileAction = 'add';
+    msg.title = 'Send a friend request — chats unlock when they accept';
+  }
+}
+
+function handleProfileAction() {
+  const p = state.friendProfile;
+  const msg = $('#friendProfileMessage');
+  if (!p?.id || !msg) return;
+  const action = msg.dataset.profileAction;
+  if (action === 'message') return messageFriend();
+  if (action === 'add') return sendFriendRequest(p.id);
+  if (action === 'requested') return toast('Friend request already sent — you can message them once they accept.');
+  if (action === 'accept') {
+    const request = state.friendRequests.find((r) => r.from?.id === p.id);
+    if (!request) return toast('That request is no longer available.', 'bad');
+    state.socket.emit('friend:respond', { requestId: request.id, accept: true }, (res) => {
+      if (res?.error) return toast(res.error, 'bad');
+      state.friendProfile = { ...state.friendProfile, friend: true, incomingRequestId: null };
+      renderFriendProfile();
+    });
+  }
 }
 
 function messageFriend() {
   const p = state.friendProfile;
   if (!p?.id) return;
+  if (!p.friend && !state.friends.has(p.id)) {
+    toast('Add them as a friend first — you can message once they accept.', 'bad');
+    return;
+  }
   const existing = state.conversations.find((c) => !c.group && c.partner?.id === p.id)?.id || p.conversationId;
   $('#profileModal').hidden = true;
   if (existing) {
@@ -1235,14 +1304,19 @@ function renderFeed() {
             <time>${shortTime(c.at)}</time>
           </div>`).join('')
         : '';
+      const vis = post.visibility && post.visibility !== 'public'
+        ? `<span class="post-vis">${POST_VIS_LABELS[post.visibility] || ''}</span>`
+        : '';
       return `<article class="post" data-post="${esc(post.id)}">
         <header class="post-head">
           <button class="post-author" type="button" data-profile="${esc(post.author.id)}">
             ${avatarHTML(post.author)}
             <span><strong>${esc(post.author.nickname)}</strong><small>${post.author.age ? `${post.author.age} · ` : ''}${shortTime(post.at)}</small></span>
           </button>
+          ${vis}
         </header>
-        <p class="post-text">${esc(post.text)}</p>
+        ${post.text ? `<p class="post-text">${esc(post.text)}</p>` : ''}
+        ${postMediaHTML(post.media)}
         <div class="post-actions">
           <button class="post-btn ${post.likedByMe ? 'liked' : ''}" type="button" data-like="${esc(post.id)}">♥ ${post.likeCount}</button>
           <span class="post-btn">💬 ${(post.comments || []).length}</span>
@@ -1255,6 +1329,69 @@ function renderFeed() {
       </article>`;
     })
     .join('');
+}
+
+function formatBytes(size) {
+  const n = Number(size) || 0;
+  if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(n >= 10 * 1024 * 1024 ? 0 : 1)} MB`;
+  if (n >= 1024) return `${Math.round(n / 1024)} KB`;
+  return n ? `${n} B` : '';
+}
+
+const POST_VIS_LABELS = { friends: '👥 Friends only', private: '🔒 Only me' };
+
+function postMediaHTML(media) {
+  if (!media?.url) return '';
+  const mime = String(media.mime || '');
+  if (mime.startsWith('image/')) {
+    return `<a class="post-media" href="${esc(media.url)}" target="_blank" rel="noopener"><img src="${esc(media.url)}" alt="${esc(media.name || 'Photo')}" loading="lazy"></a>`;
+  }
+  if (mime.startsWith('video/')) {
+    return `<video class="post-media" src="${esc(media.url)}" controls playsinline preload="metadata"></video>`;
+  }
+  if (mime.startsWith('audio/')) {
+    return `<audio class="post-audio" src="${esc(media.url)}" controls preload="metadata"></audio>`;
+  }
+  return `<a class="post-file" href="${esc(media.url)}" download="${esc(media.name || 'file')}" target="_blank" rel="noopener">
+    <span class="post-file-icon" aria-hidden="true">📎</span>
+    <span class="post-file-meta"><strong>${esc(media.name || 'Attached file')}</strong><small>${esc(media.mime || 'File')}${media.size ? ` · ${formatBytes(media.size)}` : ''}</small></span>
+  </a>`;
+}
+
+function renderPostDraft() {
+  const box = $('#postAttachPreview');
+  if (!box) return;
+  if (state.postDraftUrl) {
+    URL.revokeObjectURL(state.postDraftUrl);
+    state.postDraftUrl = null;
+  }
+  const file = state.postDraft;
+  box.hidden = !file;
+  box.innerHTML = '';
+  if (!file) return;
+  const type = String(file.type || '');
+  let preview = '<span class="post-file-icon" aria-hidden="true">📎</span>';
+  if (type.startsWith('image/') || type.startsWith('video/')) {
+    state.postDraftUrl = URL.createObjectURL(file);
+    preview = type.startsWith('image/')
+      ? `<img src="${state.postDraftUrl}" alt="Attachment preview">`
+      : `<video src="${state.postDraftUrl}" muted playsinline preload="metadata"></video>`;
+  }
+  box.innerHTML = `${preview}
+    <div class="post-attach-meta"><strong>${esc(file.name || 'Attachment')}</strong><small>${esc(type || 'File')}${file.size ? ` · ${formatBytes(file.size)}` : ''}</small></div>
+    <button class="policy-close" type="button" data-post-detach aria-label="Remove attachment">&times;</button>`;
+}
+
+function setPostDraft(file) {
+  if (!file) return;
+  if (file.size > 25 * 1024 * 1024) return toast('Files must be 25 MB or smaller.', 'bad');
+  state.postDraft = file;
+  renderPostDraft();
+}
+
+function clearPostDraft() {
+  state.postDraft = null;
+  renderPostDraft();
 }
 
 function replacePost(post) {
@@ -1921,6 +2058,8 @@ function connect() {
     if (!request?.from) return;
     if (!state.friendRequests.some((r) => r.id === request.id)) state.friendRequests.push(request);
     renderFriendBadge();
+    renderMeet();
+    if (state.friendProfile?.id === request.from.id) renderFriendProfile();
     toast(`${request.from.nickname} sent you a friend request.`);
   });
 
@@ -1940,8 +2079,18 @@ function connect() {
         });
       }
     }
+    if (partner?.id && state.friendProfile?.id === partner.id) {
+      state.friendProfile = {
+        ...state.friendProfile,
+        friend: status === 'accepted',
+        requested: false,
+        incomingRequestId: null,
+      };
+      renderFriendProfile();
+    }
     renderFriendBadge();
     renderFriendSearchResults();
+    renderMeet();
     if (partner && from === state.user.id) {
       toast(
         status === 'accepted' ? `${partner.nickname} accepted your friend request.` : `${partner.nickname} declined your friend request.`,
@@ -2112,13 +2261,10 @@ function wireUI() {
   $('#addBtn').addEventListener('click', () => {
     const partner = state.room?.partner;
     if (!partner) return;
-    state.socket.emit('chat:add', { targetId: partner.id }, (res) => {
-      if (res?.error) return toast(res.error, 'bad');
-      state.addedIds.add(partner.id);
-      upsertConversation(res.conversation);
-      renderMeet();
-      toast(`${partner.nickname} added to your chats.`);
-    });
+    if (state.friends.has(partner.id)) return toast(`You are already friends with ${partner.nickname}.`);
+    if (state.friendSent.has(partner.id)) return toast('Friend request already sent — you can message once they accept.');
+    if (state.friendRequests.some((r) => r.from?.id === partner.id)) return openFriends();
+    sendFriendRequest(partner.id);
   });
 
   $('#reportBtn').addEventListener('click', () => openReport(state.room?.partner));
@@ -2223,26 +2369,58 @@ function wireUI() {
   $('#profileModal').addEventListener('click', (e) => {
     if (e.target === $('#profileModal')) $('#profileModal').hidden = true;
   });
-  $('#friendProfileMessage').addEventListener('click', messageFriend);
+  $('#friendProfileMessage').addEventListener('click', handleProfileAction);
 
   $('#postInput').addEventListener('input', () => {
     $('#postCount').textContent = `${$('#postInput').value.length} / 1000`;
   });
+  $('#postImageBtn').addEventListener('click', () => $('#postFileImage').click());
+  $('#postVideoBtn').addEventListener('click', () => $('#postFileVideo').click());
+  $('#postFileBtn').addEventListener('click', () => $('#postFileAny').click());
+  for (const sel of ['#postFileImage', '#postFileVideo', '#postFileAny']) {
+    $(sel).addEventListener('change', (e) => {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      if (file) setPostDraft(file);
+    });
+  }
+  $('#postAttachPreview').addEventListener('click', (e) => {
+    if (e.target.closest('[data-post-detach]')) clearPostDraft();
+  });
+
   $('#postForm').addEventListener('submit', async (e) => {
     e.preventDefault();
     const input = $('#postInput');
     const text = input.value.trim();
-    if (!text) return;
+    const visibility = $('#postVisibility').value;
+    const draft = state.postDraft;
+    if (!text && !draft) return toast('Write something or attach a photo, video or file.', 'bad');
     const btn = $('#postBtn');
     btn.disabled = true;
-    const { ok, data } = await postJson('/api/posts', { text }, state.token);
-    btn.disabled = false;
-    if (!ok) return toast(data.error || 'Could not post that.', 'bad');
-    input.value = '';
-    $('#postCount').textContent = '0 / 1000';
-    state.posts.unshift(data.post);
-    renderFeed();
-    toast('Posted to the feed.');
+    try {
+      let media = null;
+      if (draft) {
+        toast('Uploading attachment…');
+        const up = await uploadFile(draft);
+        media = { url: up.url, mime: up.mime, name: up.name || draft.name, size: up.size };
+      }
+      const { ok, data } = await postJson('/api/posts', { text, visibility, media }, state.token);
+      if (!ok) return toast(data.error || 'Could not post that.', 'bad');
+      input.value = '';
+      $('#postCount').textContent = '0 / 1000';
+      clearPostDraft();
+      state.posts.unshift(data.post);
+      renderFeed();
+      toast(data.post.visibility === 'public'
+        ? 'Posted to the public feed.'
+        : data.post.visibility === 'friends'
+          ? 'Posted for your friends.'
+          : 'Posted privately — only you can see it.');
+    } catch (err) {
+      toast(err.message, 'bad');
+    } finally {
+      btn.disabled = false;
+    }
   });
   $('#postList').addEventListener('click', (e) => {
     const like = e.target.closest('[data-like]');

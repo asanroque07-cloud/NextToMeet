@@ -385,8 +385,27 @@
       <div class="feed">
         <form class="profile-card feed-compose" id="postForm">
           <h2>Share something</h2>
-          <p class="hint">Everyone on Next To Meet can see, like and comment on your posts.</p>
-          <textarea id="postInput" rows="3" maxlength="1000" placeholder="What's on your mind?" required></textarea>
+          <p class="hint">Post text, a photo, a video or any file — then choose who gets to see it.</p>
+          <textarea id="postInput" rows="3" maxlength="1000" placeholder="What's on your mind?"></textarea>
+          <div class="post-attach" id="postAttachPreview" hidden></div>
+          <div class="post-tools">
+            <div class="post-tools-left">
+              <button class="btn ghost sm" type="button" id="postImageBtn">Photo</button>
+              <button class="btn ghost sm" type="button" id="postVideoBtn">Video</button>
+              <button class="btn ghost sm" type="button" id="postFileBtn">File</button>
+            </div>
+            <label class="post-visibility">
+              <span>Who can see</span>
+              <select id="postVisibility">
+                <option value="public">Everyone</option>
+                <option value="friends">Friends only</option>
+                <option value="private">Only me</option>
+              </select>
+            </label>
+          </div>
+          <input type="file" id="postFileImage" accept="image/png,image/jpeg,image/webp,image/gif,image/avif" hidden>
+          <input type="file" id="postFileVideo" accept="video/mp4,video/webm,video/quicktime,video/ogg" hidden>
+          <input type="file" id="postFileAny" hidden>
           <div class="row between">
             <span class="fine" id="postCount">0 / 1000</span>
             <button class="btn primary sm" type="submit" id="postBtn">Post</button>

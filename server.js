@@ -11,6 +11,36 @@ const PUBLIC_DIR = path.join(__dirname, 'public');
 const DATA_DIR = path.join(__dirname, 'data');
 const UPLOAD_DIR = path.join(__dirname, 'uploads');
 const DB_FILE = path.join(DATA_DIR, 'db.json');
+const UPLOAD_URL_RE = /^\/uploads\/[a-f0-9]{24}\.[a-z0-9]{2,5}$/;
+
+// Any file can be uploaded. Media gets a real extension so browsers can play
+// it; everything else is stored as .bin and served as a download, which keeps
+// an uploaded .html or .svg from ever running on our origin.
+const UPLOAD_EXTENSIONS = {
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'image/webp': 'webp',
+  'image/gif': 'gif',
+  'image/avif': 'avif',
+  'video/mp4': 'mp4',
+  'video/webm': 'webm',
+  'video/quicktime': 'mov',
+  'video/ogg': 'ogv',
+  'audio/mpeg': 'mp3',
+  'audio/mp4': 'm4a',
+  'audio/wav': 'wav',
+  'audio/ogg': 'ogg',
+  'application/pdf': 'pdf',
+  'text/plain': 'txt',
+  'application/zip': 'zip',
+  'application/x-zip-compressed': 'zip',
+  'application/msword': 'doc',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'docx',
+  'application/vnd.ms-excel': 'xls',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': 'xlsx',
+  'application/vnd.ms-powerpoint': 'ppt',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation': 'pptx',
+};
 const PORT = Number(process.env.PORT) || 3000;
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -1138,29 +1168,23 @@ app.post('/api/upload', express.raw({ type: () => true, limit: '30mb' }), (req, 
   const user = userFromRequest(req);
   if (!user) return res.status(401).json({ error: 'Not signed in.' });
 
-  const mime = String(req.get('x-file-type') || '').toLowerCase().split(';')[0];
-  const allowed = {
-    'image/png': 'png',
-    'image/jpeg': 'jpg',
-    'image/webp': 'webp',
-    'image/gif': 'gif',
-    'video/mp4': 'mp4',
-    'video/webm': 'webm',
-    'video/quicktime': 'mov',
-    'video/ogg': 'ogv',
-  };
+  const mime = String(req.get('x-file-type') || '').toLowerCase().split(';')[0].trim() || 'application/octet-stream';
+  const ext = UPLOAD_EXTENSIONS[mime] || 'bin';
 
-  if (!allowed[mime]) {
-    return res.status(415).json({ error: 'Only images (PNG, JPG, WEBP, GIF) and videos (MP4, WEBM, MOV) can be sent.' });
-  }
   const body = req.body;
   if (!Buffer.isBuffer(body) || body.length === 0) {
     return res.status(400).json({ error: 'The file is empty.' });
   }
 
-  const name = `${crypto.randomBytes(12).toString('hex')}.${allowed[mime]}`;
+  let original = 'file.' + ext;
+  try {
+    original = decodeURIComponent(String(req.get('x-file-name') || ''));
+  } catch { /* keep the fallback */ }
+  original = original.replace(/[\\/\u0000-\u001f]/g, '').trim().slice(0, 120) || 'file.' + ext;
+
+  const name = `${crypto.randomBytes(12).toString('hex')}.${ext}`;
   fs.writeFileSync(path.join(UPLOAD_DIR, name), body);
-  res.json({ url: `/uploads/${name}`, mime, size: body.length });
+  res.json({ url: `/uploads/${name}`, mime, name: original, size: body.length });
 });
 
 /* ------------------------------------------------------------ people & feed */
@@ -1189,7 +1213,7 @@ app.get('/api/users/:id', (req, res) => {
       incomingRequestId: incoming ? incoming.id : null,
       requested: Boolean(sent),
       friendCount: friendIdsFor(user.id).length,
-      postCount: db.posts.filter((p) => p.authorId === user.id).length,
+      postCount: db.posts.filter((p) => p.authorId === user.id && canSeePost(p, me.id)).length,
       conversationId: direct ? direct.id : null,
     },
   });
@@ -1199,6 +1223,25 @@ function postAuthor(authorId) {
   return briefUser(db.users[authorId]) || { id: authorId, nickname: 'Former member', hue: 260, age: 0 };
 }
 
+const POST_VISIBILITIES = new Set(['public', 'friends', 'private']);
+
+function normalizeVisibility(value) {
+  return POST_VISIBILITIES.has(value) ? value : 'public';
+}
+
+function postVisibility(post) {
+  return normalizeVisibility(post.visibility);
+}
+
+function canSeePost(post, viewerId) {
+  const visibility = postVisibility(post);
+  if (visibility === 'public') return true;
+  if (!viewerId) return false;
+  if (post.authorId === viewerId) return true;
+  if (visibility === 'friends') return friendIdsFor(viewerId).includes(post.authorId);
+  return false;
+}
+
 function serializePost(post, meId) {
   const likes = Array.isArray(post.likes) ? post.likes : [];
   return {
@@ -1206,6 +1249,15 @@ function serializePost(post, meId) {
     text: post.text,
     at: post.at,
     author: postAuthor(post.authorId),
+    media: post.media?.url
+      ? {
+        url: post.media.url,
+        mime: String(post.media.mime || ''),
+        name: String(post.media.name || ''),
+        size: Number(post.media.size) || 0,
+      }
+      : null,
+    visibility: postVisibility(post),
     likeCount: likes.length,
     likedByMe: Boolean(meId && likes.includes(meId)),
     mine: post.authorId === meId,
@@ -1222,6 +1274,7 @@ app.get('/api/posts', (req, res) => {
   const me = userFromRequest(req);
   if (!me) return authError(res, 401, 'Not signed in.');
   const posts = [...db.posts]
+    .filter((p) => canSeePost(p, me.id))
     .sort((a, b) => b.at - a.at)
     .slice(0, 60)
     .map((p) => serializePost(p, me.id));
@@ -1232,8 +1285,34 @@ app.post('/api/posts', (req, res) => {
   const me = userFromRequest(req);
   if (!me) return authError(res, 401, 'Not signed in.');
   const text = String(req.body?.text || '').trim().slice(0, 1000);
-  if (text.length < 1) return authError(res, 400, 'Write something before posting.');
-  const post = { id: id('p_'), authorId: me.id, text, likes: [], comments: [], at: Date.now() };
+  const visibility = normalizeVisibility(req.body?.visibility);
+
+  let media = null;
+  const raw = req.body?.media;
+  if (raw && raw.url) {
+    const url = String(raw.url);
+    if (!UPLOAD_URL_RE.test(url)) return authError(res, 400, 'That attachment could not be posted.');
+    media = {
+      url,
+      mime: String(raw.mime || '').slice(0, 120),
+      name: String(raw.name || '').slice(0, 120),
+      size: Number(raw.size) || 0,
+    };
+  }
+  if (text.length < 1 && !media) {
+    return authError(res, 400, 'Write something or attach a photo, video or file before posting.');
+  }
+
+  const post = {
+    id: id('p_'),
+    authorId: me.id,
+    text,
+    media,
+    visibility,
+    likes: [],
+    comments: [],
+    at: Date.now(),
+  };
   db.posts.push(post);
   if (db.posts.length > 3000) db.posts = db.posts.slice(-2000);
   persist();
@@ -1244,7 +1323,7 @@ app.post('/api/posts/:id/like', (req, res) => {
   const me = userFromRequest(req);
   if (!me) return authError(res, 401, 'Not signed in.');
   const post = db.posts.find((p) => p.id === req.params.id);
-  if (!post) return authError(res, 404, 'That post is no longer available.');
+  if (!post || !canSeePost(post, me.id)) return authError(res, 404, 'That post is no longer available.');
   post.likes = Array.isArray(post.likes) ? post.likes : [];
   const index = post.likes.indexOf(me.id);
   if (index >= 0) post.likes.splice(index, 1);
@@ -1257,7 +1336,7 @@ app.post('/api/posts/:id/comments', (req, res) => {
   const me = userFromRequest(req);
   if (!me) return authError(res, 401, 'Not signed in.');
   const post = db.posts.find((p) => p.id === req.params.id);
-  if (!post) return authError(res, 404, 'That post is no longer available.');
+  if (!post || !canSeePost(post, me.id)) return authError(res, 404, 'That post is no longer available.');
   const text = String(req.body?.text || '').trim().slice(0, 500);
   if (!text) return authError(res, 400, 'Write a comment first.');
   post.comments = Array.isArray(post.comments) ? post.comments : [];
@@ -1575,7 +1654,13 @@ io.on('connection', (socket) => {
   socket.on('chat:add', ({ targetId } = {}, cb) => {
     const target = db.users[targetId];
     if (!target || targetId === userId) return ack(cb, { error: 'That account is not available.' });
-    const conv = conversationFor(userId, targetId);
+    const existing = Object.values(db.conversations).find(
+      (c) => (c.kind || 'direct') === 'direct' && c.members.includes(userId) && c.members.includes(targetId)
+    );
+    if (!existing && !friendIdsFor(userId).includes(targetId)) {
+      return ack(cb, { error: `Send ${target.nickname} a friend request first — a chat opens once they accept.` });
+    }
+    const conv = existing || conversationFor(userId, targetId);
     ack(cb, { conversation: serializeConversation(conv, userId) });
     io.to('u:' + targetId).emit('conversation:new', serializeConversation(conv, targetId));
     socket.emit('conversation:new', serializeConversation(conv, userId));
