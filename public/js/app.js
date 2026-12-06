@@ -61,7 +61,7 @@ const state = {
   friends: new Set(),
   friendRequests: [],
   friendSent: new Set(),
-  config: { emailReady: false, emailProvider: '', emailFrom: '' },
+  config: { emailReady: false, emailProvider: '', emailFrom: '', storage: null },
   pendingEmail: '',
   pendingCallSignals: [],
   ringTimer: null,
@@ -2674,6 +2674,31 @@ function wireUI() {
   });
 }
 
+// What keeps posts, friendships and chats from being wiped by the next deploy.
+// The server reports which backend it actually saved to, so this is not a guess.
+function renderStorageStatus() {
+  const text = $('#cloudStatus');
+  const pill = $('#cloudStatusPill');
+  if (!text) return;
+  const s = state.config.storage;
+  if (!s) {
+    text.textContent = 'Checking…';
+    if (pill) pill.textContent = '…';
+    return;
+  }
+  const saved = s.lastSavedAt ? ` Last save ${new Date(s.lastSavedAt).toLocaleTimeString()}.` : '';
+  if (s.ready) {
+    const where = s.mode === 'storage' ? 'Supabase Storage' : 'Supabase';
+    text.textContent = `Connected to ${where}. Posts, friends and chats survive an update.${saved}`;
+    if (pill) pill.textContent = 'Connected';
+    return;
+  }
+  const reason = s.loadError || s.lastError || 'Not connected.';
+  const hint = s.hint ? ` ${s.hint}` : '';
+  text.textContent = `${reason} New posts, friends and chats will be erased on the next update.${hint}`;
+  if (pill) pill.textContent = 'At risk';
+}
+
 wireUI();
 
 (async function boot() {
@@ -2683,7 +2708,12 @@ wireUI();
     state.config.emailReady = Boolean(data.emailReady);
     state.config.emailProvider = String(data.emailProvider || '');
     state.config.emailFrom = String(data.emailFrom || '');
+    state.config.storage = data.state || null;
   } catch { /* offline */ }
+  renderStorageStatus();
+  if (state.config.storage && !state.config.storage.ready && !/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) {
+    toast('Cloud storage is not connected — new posts, friends and chats will be lost on the next update. Open Profile → Settings for the fix.', 'bad');
+  }
   const verifyFine = $('#verifyFine');
   if (verifyFine) verifyFine.textContent = spamHint('It can take a minute to arrive.');
 

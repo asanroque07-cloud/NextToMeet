@@ -91,34 +91,160 @@ function persist() {
 // jsonb row in Supabase and read back at boot, which is what keeps them alive
 // across code changes.
 const SUPA_STATE_ID = 'core';
+// The store normally lives in one jsonb row. If that table was never created
+// (an older schema.sql was run) the same JSON goes to a private Storage bucket
+// instead, so posts, friends and chats still survive a deploy.
+const SUPA_STATE_BUCKET = 'ntm-state';
+const SUPA_STATE_OBJECT = 'state.json';
+const SUPA_MEDIA_BUCKET = 'ntm-media';
+
+const stateStatus = {
+  mode: 'disk', // postgres | storage | disk
+  ready: false,
+  degraded: false,
+  loadedAt: null,
+  lastSavedAt: null,
+  loadError: '',
+  lastError: '',
+  storageError: '',
+};
+
 let cloudTimer = null;
 let cloudSaving = false;
 let cloudQueued = false;
+let cloudRetryDelay = 0;
+let stateBucketReady = false;
+let mediaBucketReady = false;
 
 function scheduleCloudSave(delay = 700) {
   if (!supabaseConfigured()) return;
+  // Never write while we could not read: that is how an empty disk copy used
+  // to overwrite the real cloud copy on boot.
+  if (stateStatus.degraded) return;
   clearTimeout(cloudTimer);
   cloudTimer = setTimeout(() => { pushStateToSupabase(); }, delay);
 }
 
+/* ------------------------------------------------------ storage (S3) helper */
+
+async function storageRequest(pathname, { method = 'GET', body, headers: extra = {} } = {}) {
+  if (!supabaseConfigured()) return { ok: false, status: 0, text: 'not configured' };
+  const headers = {
+    apikey: SUPABASE_KEY,
+    Authorization: `Bearer ${SUPABASE_KEY}`,
+    ...extra,
+  };
+  try {
+    const res = await fetch(`${SUPABASE_URL}/storage/v1/${pathname}`, { method, headers, body });
+    const text = await res.text().catch(() => '');
+    return { ok: res.ok, status: res.status, text };
+  } catch (err) {
+    return { ok: false, status: 0, text: String(err.message || err) };
+  }
+}
+
+async function ensureBucket(name, isPublic) {
+  if (name === SUPA_STATE_BUCKET && stateBucketReady) return true;
+  if (name === SUPA_MEDIA_BUCKET && mediaBucketReady) return true;
+  const created = await storageRequest('bucket', {
+    method: 'POST',
+    body: JSON.stringify({ id: name, name, public: isPublic }),
+    headers: { 'Content-Type': 'application/json' },
+  });
+  // 400/409 means the bucket already exists, which is the normal case.
+  const exists = created.ok || created.status === 400 || created.status === 409;
+  const probe = exists ? null : await storageRequest(`object/${name}/${SUPA_STATE_OBJECT}`);
+  const usable = exists || (probe && (probe.ok || probe.status === 404));
+  if (usable) {
+    if (name === SUPA_STATE_BUCKET) stateBucketReady = true;
+    if (name === SUPA_MEDIA_BUCKET) mediaBucketReady = true;
+    return true;
+  }
+  stateStatus.storageError = String(created.text || '').slice(0, 200);
+  return false;
+}
+
+async function readStateFromStorage() {
+  if (!(await ensureBucket(SUPA_STATE_BUCKET, false))) {
+    return { ok: false, status: 0, detail: stateStatus.storageError || 'Supabase Storage is not reachable.' };
+  }
+  const res = await storageRequest(`object/${SUPA_STATE_BUCKET}/${SUPA_STATE_OBJECT}`);
+  if (res.status === 404) return { ok: true, data: null };
+  if (!res.ok) return { ok: false, status: res.status, detail: String(res.text).slice(0, 200) };
+  try {
+    return { ok: true, data: JSON.parse(res.text) };
+  } catch {
+    return { ok: false, status: res.status, detail: 'The saved store is not valid JSON.' };
+  }
+}
+
+async function writeStateToStorage(snapshot) {
+  if (!(await ensureBucket(SUPA_STATE_BUCKET, false))) {
+    return { ok: false, status: 0, detail: stateStatus.storageError || 'Supabase Storage is not reachable.' };
+  }
+  const res = await storageRequest(`object/${SUPA_STATE_BUCKET}/${SUPA_STATE_OBJECT}`, {
+    method: 'POST',
+    body: JSON.stringify(snapshot),
+    headers: { 'Content-Type': 'application/json', 'x-upsert': 'true' },
+  });
+  return { ok: res.ok, status: res.status, detail: res.ok ? '' : String(res.text).slice(0, 200) };
+}
+
+async function readStateFromPostgres() {
+  const res = await supaRequest(`${SUPA_STATE}?select=data&id=eq.${q(SUPA_STATE_ID)}&limit=1`);
+  if (!res.ok) return { ok: false, status: res.status, detail: res.detail };
+  const row = Array.isArray(res.data) ? res.data[0] : null;
+  return { ok: true, data: row && row.data && typeof row.data === 'object' ? row.data : null };
+}
+
+async function writeStateToPostgres(snapshot) {
+  const res = await supaRequest(`${SUPA_STATE}?on_conflict=id`, {
+    method: 'POST',
+    body: [{ id: SUPA_STATE_ID, data: snapshot, updated_at: new Date().toISOString() }],
+    prefer: 'resolution=merge-duplicates,return=minimal',
+  });
+  return { ok: res.ok, status: res.status, detail: res.ok ? '' : String(res.detail || '').slice(0, 200) };
+}
+
 async function pushStateToSupabase() {
-  if (!supabaseConfigured()) return false;
+  if (!supabaseConfigured() || stateStatus.degraded) return false;
   if (cloudSaving) {
     cloudQueued = true;
     return false;
   }
   cloudSaving = true;
-  let ok = false;
+  let result = { ok: false, status: 0, detail: 'save did not run' };
   try {
     // Snapshot first: db keeps changing while the request is in flight.
     const snapshot = JSON.parse(JSON.stringify(db));
-    const res = await supa(`${SUPA_STATE}?on_conflict=id`, {
-      method: 'POST',
-      body: [{ id: SUPA_STATE_ID, data: snapshot, updated_at: new Date().toISOString() }],
-      prefer: 'resolution=merge-duplicates,return=minimal',
-    });
-    ok = res !== null;
+    result = stateStatus.mode === 'storage'
+      ? await writeStateToStorage(snapshot)
+      : await writeStateToPostgres(snapshot);
+
+    // The ntm_state table may be missing (older schema). Keep saving to
+    // Storage so posts and chats still survive the next deploy.
+    if (!result.ok && stateStatus.mode === 'postgres' && [400, 404].includes(result.status)) {
+      const fallback = await writeStateToStorage(snapshot);
+      if (fallback.ok) {
+        result = fallback;
+        stateStatus.mode = 'storage';
+        console.warn('ntm_state is missing — saving the store to Supabase Storage instead. Run supabase/schema.sql in the Supabase SQL editor to use Postgres.');
+      }
+    }
+
+    if (result.ok) {
+      stateStatus.lastSavedAt = Date.now();
+      stateStatus.lastError = '';
+      stateStatus.ready = true;
+      cloudRetryDelay = 0;
+    } else {
+      stateStatus.lastError = result.detail || `save failed (${result.status || 'network error'})`;
+      cloudRetryDelay = Math.min(cloudRetryDelay ? cloudRetryDelay * 2 : 2000, 60000);
+      console.warn('Could not save the store to Supabase:', stateStatus.lastError, `— retrying in ${Math.round(cloudRetryDelay / 1000)}s`);
+      scheduleCloudSave(cloudRetryDelay);
+    }
   } catch (err) {
+    stateStatus.lastError = String(err.message || err);
     console.warn('Could not save the store to Supabase', err.message);
   } finally {
     cloudSaving = false;
@@ -127,26 +253,120 @@ async function pushStateToSupabase() {
       scheduleCloudSave(0);
     }
   }
-  return ok;
+  return result.ok;
 }
 
-async function loadStateFromSupabase() {
+// Render wipes uploads/ on every deploy, so each attachment is mirrored to a
+// public Storage bucket and /uploads/:name redirects there when the disk copy
+// is gone. That keeps old photos, videos and files opening after a release.
+function uploadContentType(mime) {
+  const safe = /^(image\/(png|jpeg|webp|gif|avif)|video\/(mp4|webm|quicktime|ogg)|audio\/(mpeg|mp4|wav|ogg)|application\/pdf|text\/plain)$/;
+  return safe.test(mime) ? mime : 'application/octet-stream';
+}
+
+function mirrorUploadToStorage(name, mime, body) {
+  if (!supabaseConfigured()) return;
+  (async () => {
+    try {
+      if (!(await ensureBucket(SUPA_MEDIA_BUCKET, true))) return;
+      const res = await storageRequest(`object/${SUPA_MEDIA_BUCKET}/${name}`, {
+        method: 'POST',
+        body,
+        headers: { 'Content-Type': uploadContentType(mime), 'x-upsert': 'true' },
+      });
+      if (!res.ok) console.warn('Could not mirror upload to Supabase Storage', res.status, String(res.text).slice(0, 160));
+    } catch (err) {
+      console.warn('Could not mirror upload to Supabase Storage', err.message);
+    }
+  })();
+}
+
+function applyRemoteState(data) {
+  db = { ...emptyDb, ...data };
+  normalizeDb();
+}
+
+function storeSummary() {
+  return `${Object.keys(db.users).length} users, ${db.messages.length} messages, ` +
+    `${Object.keys(db.conversations).length} conversations, ${db.posts.length} posts, ` +
+    `${db.friendships.length} friendships`;
+}
+
+async function loadStateFromCloud() {
   if (!supabaseConfigured()) {
-    console.warn('Supabase is not configured — chats and posts stay in data/db.json only.');
+    stateStatus.mode = 'disk';
+    stateStatus.ready = false;
+    stateStatus.loadError = 'Supabase is not configured on this server.';
+    console.warn('Supabase is not configured — chats, posts and friends stay in data/db.json only and will be lost on the next deploy.');
     return;
   }
-  const rows = await supa(`${SUPA_STATE}?select=data&id=eq.${q(SUPA_STATE_ID)}&limit=1`);
-  if (Array.isArray(rows) && rows[0] && rows[0].data && typeof rows[0].data === 'object') {
-    db = { ...emptyDb, ...rows[0].data };
-    normalizeDb();
-    console.log(
-      `Store loaded from Supabase: ${Object.keys(db.users).length} users, ` +
-      `${db.messages.length} messages, ${Object.keys(db.conversations).length} conversations`,
-    );
+
+  // Read before writing. If every read fails we keep serving the local copy
+  // but never overwrite the cloud copy with it.
+  let pg = { ok: false, status: 0, detail: '' };
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (attempt) await new Promise((resolve) => setTimeout(resolve, attempt * 700));
+    pg = await readStateFromPostgres();
+    if (pg.ok) break;
+  }
+
+  if (pg.ok) {
+    stateStatus.mode = 'postgres';
+    stateStatus.ready = true;
+    stateStatus.degraded = false;
+    stateStatus.loadedAt = Date.now();
+    stateStatus.loadError = '';
+    stateStatus.lastError = '';
+    if (pg.data) {
+      applyRemoteState(pg.data);
+      console.log(`Store loaded from Supabase Postgres: ${storeSummary()}`);
+      return;
+    }
+    // No row yet. Storage may hold the store from a deploy made before the
+    // table existed, so restore that before seeding from the local disk.
+    const st = await readStateFromStorage();
+    if (st.ok && st.data) {
+      applyRemoteState(st.data);
+      stateStatus.loadedAt = Date.now();
+      console.log(`Store restored from Supabase Storage into Postgres: ${storeSummary()}`);
+      await pushStateToSupabase();
+      return;
+    }
+    console.log('Supabase store row is empty — starting from the local copy.');
+    await pushStateToSupabase();
     return;
   }
-  // First boot after this change: seed the row from whatever the disk has.
-  await pushStateToSupabase();
+
+  console.warn('Supabase table ntm_state is unavailable:', pg.detail || pg.status || 'unknown error');
+
+  let st = { ok: false, detail: '' };
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (attempt) await new Promise((resolve) => setTimeout(resolve, 700));
+    st = await readStateFromStorage();
+    if (st.ok) break;
+  }
+  if (st.ok) {
+    stateStatus.mode = 'storage';
+    stateStatus.ready = true;
+    stateStatus.degraded = false;
+    stateStatus.loadedAt = Date.now();
+    stateStatus.loadError = '';
+    stateStatus.lastError = '';
+    if (st.data) {
+      applyRemoteState(st.data);
+      console.log(`Store loaded from Supabase Storage: ${storeSummary()}`);
+      return;
+    }
+    console.log('Supabase Storage is empty — starting from the local copy.');
+    await pushStateToSupabase();
+    return;
+  }
+
+  stateStatus.mode = 'disk';
+  stateStatus.ready = false;
+  stateStatus.degraded = true;
+  stateStatus.loadError = `Cloud storage is not reachable (${pg.detail || st.detail || 'unknown error'}).`;
+  console.error('Cloud storage is unavailable: posts, chats and friends made now will be lost on the next deploy. Run supabase/schema.sql in the Supabase SQL editor and check SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY.');
 }
 
 const id = (prefix) => prefix + crypto.randomBytes(9).toString('hex');
@@ -170,8 +390,8 @@ function supabaseConfigured() {
   return Boolean(SUPABASE_URL && SUPABASE_KEY);
 }
 
-async function supa(pathname, { method = 'GET', body, prefer } = {}) {
-  if (!supabaseConfigured()) return null;
+async function supaRequest(pathname, { method = 'GET', body, prefer } = {}) {
+  if (!supabaseConfigured()) return { ok: false, status: 0, data: null, detail: 'Supabase is not configured.' };
   const headers = {
     apikey: SUPABASE_KEY,
     'Content-Type': 'application/json',
@@ -187,16 +407,22 @@ async function supa(pathname, { method = 'GET', body, prefer } = {}) {
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     const text = await res.text();
-    const data = text ? JSON.parse(text) : null;
+    let data = null;
+    try { data = text ? JSON.parse(text) : null; } catch { data = null; }
     if (!res.ok) {
       console.warn('Supabase', method, pathname.split('?')[0], res.status, String(text).slice(0, 200));
-      return null;
+      return { ok: false, status: res.status, data: null, detail: String(text).slice(0, 200) };
     }
-    return data;
+    return { ok: true, status: res.status, data };
   } catch (err) {
     console.warn('Supabase request failed', err.message);
-    return null;
+    return { ok: false, status: 0, data: null, detail: String(err.message || err).slice(0, 200) };
   }
+}
+
+async function supa(pathname, options) {
+  const res = await supaRequest(pathname, options);
+  return res.ok ? res.data : null;
 }
 
 // Which role the configured key carries. No secret is exposed: only the label
@@ -881,6 +1107,15 @@ app.use('/uploads', express.static(UPLOAD_DIR, {
     res.setHeader('X-Content-Type-Options', 'nosniff');
   },
 }));
+// A file uploaded before this instance started is not on the disk anymore
+// (Render replaces it on every deploy), so serve the Storage mirror instead.
+app.get('/uploads/:name', (req, res) => {
+  const name = String(req.params.name || '');
+  if (!/^[a-f0-9]{24}\.[a-z0-9]{2,5}$/.test(name) || !supabaseConfigured()) {
+    return res.status(404).end();
+  }
+  res.redirect(302, `${SUPABASE_URL}/storage/v1/object/public/${SUPA_MEDIA_BUCKET}/${name}`);
+});
 
 function userFromRequest(req) {
   const raw = String(req.get('authorization') || '');
@@ -1184,6 +1419,7 @@ app.post('/api/upload', express.raw({ type: () => true, limit: '30mb' }), (req, 
 
   const name = `${crypto.randomBytes(12).toString('hex')}.${ext}`;
   fs.writeFileSync(path.join(UPLOAD_DIR, name), body);
+  mirrorUploadToStorage(name, mime, body);
   res.json({ url: `/uploads/${name}`, mime, name: original, size: body.length });
 });
 
@@ -1358,6 +1594,20 @@ app.get('/api/config', async (_req, res) => {
     supabase: supabaseConfigured(),
     supabaseKeyRole: SUPABASE_KEY_ROLE,
     supabaseProbe: await supaProbe(),
+    state: {
+      mode: stateStatus.mode,
+      ready: stateStatus.ready,
+      degraded: stateStatus.degraded,
+      loadedAt: stateStatus.loadedAt,
+      lastSavedAt: stateStatus.lastSavedAt,
+      loadError: stateStatus.loadError,
+      lastError: stateStatus.lastError,
+      hint: stateStatus.ready
+        ? ''
+        : supabaseConfigured()
+          ? 'Run supabase/schema.sql in the Supabase SQL editor, then restart the app.'
+          : 'Add SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY to this service on Render, then restart it.',
+    },
   });
 });
 
@@ -2069,7 +2319,7 @@ async function shutdown() {
 process.on('SIGTERM', shutdown);
 process.on('SIGINT', shutdown);
 
-await loadStateFromSupabase();
+await loadStateFromCloud();
 await loadAccounts();
 
 server.listen(PORT, '0.0.0.0', () => {
