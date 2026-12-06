@@ -5,13 +5,12 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Next To Meet — meet someone new</title>
 <meta name="description" content="Random video chat to meet someone new. Hit Next, keep the good ones in chat.">
-<meta name="theme-color" content="#160b12">
+<meta name="theme-color" content="#fff5f3">
 <script>
   try {
     const saved = localStorage.getItem('ntm.theme');
-    const theme = saved || (window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
-    document.documentElement.dataset.theme = theme;
-  } catch { document.documentElement.dataset.theme = 'dark'; }
+    document.documentElement.dataset.theme = saved === 'dark' ? 'dark' : 'light';
+  } catch { document.documentElement.dataset.theme = 'light'; }
 </script>
 <link rel="stylesheet" href="/css/styles.css">
 </head>
@@ -21,10 +20,6 @@
 <section class="gate" id="gate">
   <div class="gate-bg" aria-hidden="true"></div>
   <div class="gate-card">
-    <button class="theme-btn" data-theme-toggle type="button" aria-label="Switch to light mode">
-      <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M20.5 14.2A8.7 8.7 0 0 1 9.8 3.5 8.7 8.7 0 1 0 20.5 14.2Z"/></svg>
-      <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.4v2.2M12 19.4v2.2M2.4 12h2.2M19.4 12h2.2M5.2 5.2l1.6 1.6M17.2 17.2l1.6 1.6M18.8 5.2l-1.6 1.6M6.8 17.2l-1.6 1.6"/></svg>
-    </button>
     <div class="brand">Next<i>To</i>Meet</div>
     <p class="tagline">Meet someone new tonight. Hit <b>Next</b> the moment you want to talk to someone else.</p>
 
@@ -227,10 +222,6 @@
       <button class="tab" data-view="feed">Feed</button>
       <button class="tab" data-view="profile">Profile</button>
     </nav>
-    <button class="theme-btn" data-theme-toggle type="button" aria-label="Switch to light mode">
-      <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M20.5 14.2A8.7 8.7 0 0 1 9.8 3.5 8.7 8.7 0 1 0 20.5 14.2Z"/></svg>
-      <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.4v2.2M12 19.4v2.2M2.4 12h2.2M19.4 12h2.2M5.2 5.2l1.6 1.6M17.2 17.2l1.6 1.6M18.8 5.2l-1.6 1.6M6.8 17.2l-1.6 1.6"/></svg>
-    </button>
     <div class="me-chip" id="meChip"></div>
   </header>
 
@@ -444,6 +435,21 @@
         <div class="profile-card accounts">
           <h2>Accounts</h2>
           <div id="accountsBody"></div>
+        </div>
+
+        <div class="profile-card settings">
+          <h2>Settings</h2>
+          <div class="setting-row">
+            <div class="setting-text">
+              <strong>Appearance</strong>
+              <span>Light is the default. Switch to dark whenever you like.</span>
+            </div>
+            <button class="theme-btn wide" data-theme-toggle type="button" aria-label="Switch to dark mode">
+              <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M20.5 14.2A8.7 8.7 0 0 1 9.8 3.5 8.7 8.7 0 1 0 20.5 14.2Z"/></svg>
+              <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.4v2.2M12 19.4v2.2M2.4 12h2.2M19.4 12h2.2M5.2 5.2l1.6 1.6M17.2 17.2l1.6 1.6M18.8 5.2l-1.6 1.6M6.8 17.2l-1.6 1.6"/></svg>
+              <span class="theme-label" data-theme-label>Light</span>
+            </button>
+          </div>
         </div>
       </div>
     </section>

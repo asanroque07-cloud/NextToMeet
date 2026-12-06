@@ -89,12 +89,16 @@ function applyTheme(theme) {
   document.documentElement.dataset.theme = theme;
   const meta = document.querySelector('meta[name="theme-color"]');
   if (meta) meta.setAttribute('content', theme === 'light' ? '#fff5f3' : '#160b12');
+  const label = theme === 'light' ? 'Switch to dark mode' : 'Switch to light mode';
   for (const btn of $$('[data-theme-toggle]')) {
-    btn.setAttribute('aria-label', theme === 'light' ? 'Switch to dark mode' : 'Switch to light mode');
+    btn.setAttribute('aria-label', label);
+    btn.title = label;
+    const current = btn.querySelector('[data-theme-label]');
+    if (current) current.textContent = theme === 'light' ? 'Light' : 'Dark';
   }
 }
 
-applyTheme(document.documentElement.dataset.theme === 'light' ? 'light' : 'dark');
+applyTheme(document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light');
 
 for (const btn of $$('[data-theme-toggle]')) {
   btn.addEventListener('click', () => {
