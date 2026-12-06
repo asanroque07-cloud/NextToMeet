@@ -6,6 +6,8 @@
 <title>Next To Meet — meet someone new</title>
 <meta name="description" content="Random video chat to meet someone new. Hit Next, keep the good ones in chat.">
 <meta name="theme-color" content="#fff5f3">
+<link rel="icon" type="image/svg+xml" href="/img/logo.svg">
+<link rel="apple-touch-icon" href="/img/apple-touch-icon.png">
 <script>
   try {
     const saved = localStorage.getItem('ntm.theme');
@@ -20,7 +22,7 @@
 <section class="gate" id="gate">
   <div class="gate-bg" aria-hidden="true"></div>
   <div class="gate-card">
-    <div class="brand">Next<i>To</i>Meet</div>
+    <div class="brand"><img class="brand-mark" src="/img/logo.svg" alt="" width="34" height="34"><span class="brand-text">Next<i>To</i>Meet</span></div>
     <p class="tagline">Meet someone new tonight. Hit <b>Next</b> the moment you want to talk to someone else.</p>
 
     <div class="auth-tabs" role="tablist">
@@ -214,7 +216,7 @@
 <!-- ================================ APP ================================ -->
 <div class="shell" id="shell" hidden>
   <header class="topbar">
-    <div class="brand small">Next<i>To</i>Meet</div>
+    <div class="brand small"><img class="brand-mark" src="/img/logo.svg" alt="" width="22" height="22"><span class="brand-text">Next<i>To</i>Meet</span></div>
     <nav class="tabs" aria-label="Main">
       <button class="tab is-active" data-view="meet">Meet</button>
       <button class="tab" data-view="chats">Chats<span class="tab-count" id="chatCount" hidden></span></button>

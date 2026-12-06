@@ -39,9 +39,20 @@ button { font: inherit; color: inherit; cursor: pointer; }
 input, select, textarea { font: inherit; color: inherit; }
 
 .brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
   font-weight: 800;
   font-size: 1.6rem;
   letter-spacing: -0.035em;
+}
+.brand-mark {
+  width: 1.15em;
+  height: 1.15em;
+  flex: none;
+  display: block;
+}
+.brand-text {
   background: linear-gradient(100deg, #fff 8%, #ffcfdc 52%, #ffa678 96%);
   -webkit-background-clip: text;
   background-clip: text;
@@ -925,7 +936,7 @@ html[data-theme="light"] {
   --accent-2: #ef8449;
   --shadow: 0 24px 60px -24px rgba(96, 22, 48, 0.22);
 }
-html[data-theme="light"] .brand {
+html[data-theme="light"] .brand-text {
   background: linear-gradient(100deg, #3a1424 6%, #c42757 55%, #dd6a2f 96%);
   -webkit-background-clip: text;
   background-clip: text;
