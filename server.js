@@ -102,6 +102,13 @@ const stateStatus = {
   mode: 'disk', // postgres | storage | disk
   ready: false,
   degraded: false,
+  // True only once a cloud read succeeded. Until then nothing may be written:
+  // a save that lands during boot (the SIGTERM handler of a new instance, for
+  // example) would push this instance's empty disk copy over the real one.
+  hydrated: false,
+  // Supabase answered 400/404 for ntm_state, so the table really is missing
+  // and Storage is the intended home rather than a blind fallback.
+  tableMissing: false,
   loadedAt: null,
   lastSavedAt: null,
   loadError: '',
@@ -208,6 +215,7 @@ async function writeStateToPostgres(snapshot) {
 
 async function pushStateToSupabase() {
   if (!supabaseConfigured() || stateStatus.degraded) return false;
+  if (!stateStatus.hydrated) return false;
   if (cloudSaving) {
     cloudQueued = true;
     return false;
@@ -314,6 +322,8 @@ async function loadStateFromCloud() {
     stateStatus.mode = 'postgres';
     stateStatus.ready = true;
     stateStatus.degraded = false;
+    stateStatus.hydrated = true;
+    stateStatus.tableMissing = false;
     stateStatus.loadedAt = Date.now();
     stateStatus.loadError = '';
     stateStatus.lastError = '';
@@ -338,6 +348,11 @@ async function loadStateFromCloud() {
   }
 
   console.warn('Supabase table ntm_state is unavailable:', pg.detail || pg.status || 'unknown error');
+  // 400/404 means the table was never created: Storage is then the real home.
+  // Anything else (network blip, 5xx, a 401/403 key) means the row may still be
+  // there and must not be replaced by an empty disk copy.
+  const tableMissing = pg.status === 400 || pg.status === 404;
+  stateStatus.tableMissing = tableMissing;
 
   let st = { ok: false, detail: '' };
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -347,16 +362,30 @@ async function loadStateFromCloud() {
   }
   if (st.ok) {
     stateStatus.mode = 'storage';
-    stateStatus.ready = true;
-    stateStatus.degraded = false;
+    stateStatus.hydrated = true;
     stateStatus.loadedAt = Date.now();
     stateStatus.loadError = '';
     stateStatus.lastError = '';
     if (st.data) {
+      stateStatus.ready = true;
+      stateStatus.degraded = false;
       applyRemoteState(st.data);
       console.log(`Store loaded from Supabase Storage: ${storeSummary()}`);
       return;
     }
+    if (!tableMissing) {
+      // The table could not be read *and* Storage is empty, so there is no
+      // cloud copy to trust. Serving the empty local disk copy is fine, but
+      // seeding the cloud with it could erase the row once Supabase recovers.
+      stateStatus.mode = 'disk';
+      stateStatus.ready = false;
+      stateStatus.degraded = true;
+      stateStatus.loadError = `Could not read ntm_state (${pg.detail || pg.status || 'unknown error'}) and Supabase Storage is empty, so nothing was written over the cloud copy.`;
+      console.error('Not writing the empty local copy over the cloud store: ntm_state could not be read. Check SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY and the Supabase project status.');
+      return;
+    }
+    stateStatus.ready = true;
+    stateStatus.degraded = false;
     console.log('Supabase Storage is empty — starting from the local copy.');
     await pushStateToSupabase();
     return;
@@ -2313,6 +2342,10 @@ async function shutdown() {
   clearTimeout(saveTimer);
   try { fs.writeFileSync(DB_FILE, JSON.stringify(db)); } catch { /* disk may be gone */ }
   clearTimeout(cloudTimer);
+  // A save may already be in flight. pushStateToSupabase() only queues while
+  // one is running, and process.exit() right after would drop the last few
+  // seconds of chat, so wait for it before the final flush.
+  for (let i = 0; i < 40 && cloudSaving; i++) await new Promise((resolve) => setTimeout(resolve, 100));
   await pushStateToSupabase();
   process.exit(0);
 }
