@@ -322,12 +322,36 @@ function paintMediaNote() {
 
 /* ---------------------------------------------------- fullscreen video */
 
+let cinemaHideTimer = null;
+
+function showCinemaControls() {
+  const controls = document.querySelector('#paneRoom .controls');
+  if (!controls) return;
+  controls.classList.remove('is-hidden');
+  clearTimeout(cinemaHideTimer);
+  // In full screen the dock fades away so the video is edge to edge; a tap on
+  // the video brings it back.
+  if (state.cinema) cinemaHideTimer = setTimeout(() => controls.classList.add('is-hidden'), 4500);
+}
+
+function hideCinemaControls() {
+  const controls = document.querySelector('#paneRoom .controls');
+  clearTimeout(cinemaHideTimer);
+  if (controls) controls.classList.add('is-hidden');
+}
+
 function setCinema(on) {
   const next = Boolean(on);
   if (state.cinema === next && !next) return;
   state.cinema = next;
   $('#view-meet').classList.toggle('cinema', next);
   document.body.classList.toggle('cinema-lock', next);
+  if (next) showCinemaControls();
+  else {
+    clearTimeout(cinemaHideTimer);
+    const controls = document.querySelector('#paneRoom .controls');
+    if (controls) controls.classList.remove('is-hidden');
+  }
   const btn = $('#fsBtn');
   if (btn) {
     btn.innerHTML = next ? icons.collapse : icons.expand;
@@ -785,6 +809,7 @@ function renderCall() {
   const layer = $('#callLayer');
   if (!call) {
     layer.hidden = true;
+    layer.classList.remove('is-video');
     $('#callAudio').srcObject = null;
     $('#callVideo').srcObject = null;
     $('#callLocalVideo').srcObject = null;
@@ -799,6 +824,7 @@ function renderCall() {
   $('#callMedia').hidden = !showVideo;
   $('#callAvatar').hidden = showVideo;
   $('#callCard').classList.toggle('is-video', showVideo);
+  layer.classList.toggle('is-video', showVideo);
   if (showVideo && state.callStream && $('#callLocalVideo').srcObject !== state.callStream) {
     $('#callLocalVideo').srcObject = state.callStream;
     $('#callLocalVideo').play().catch(() => {});
@@ -2240,6 +2266,14 @@ function wireUI() {
   });
 
   $('#fsBtn').addEventListener('click', () => setCinema(!state.cinema));
+  $('#paneRoom').addEventListener('click', (e) => {
+    if (!state.cinema) return;
+    if (e.target.closest('button, a, input, form, .controls, .room-chat')) return;
+    const controls = document.querySelector('#paneRoom .controls');
+    if (!controls) return;
+    if (controls.classList.contains('is-hidden')) showCinemaControls();
+    else hideCinemaControls();
+  });
   document.addEventListener('fullscreenchange', () => {
     if (!document.fullscreenElement && state.cinema) setCinema(false);
   });

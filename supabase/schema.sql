@@ -31,6 +31,18 @@ create table if not exists public.ntm_codes (
   expires_at timestamptz not null
 );
 
+-- The whole app store (chats, messages, posts, friends, groups) lives in one
+-- jsonb row. Render wipes the local disk on every deploy, so this row is what
+-- keeps conversations alive when the code changes.
+create table if not exists public.ntm_state (
+  id text primary key,
+  data jsonb not null,
+  updated_at timestamptz not null default now()
+);
+
+grant select, insert, update, delete on public.ntm_state to service_role;
+alter table public.ntm_state enable row level security;
+
 create index if not exists ntm_sessions_user_idx on public.ntm_sessions(user_id);
 create index if not exists ntm_codes_expires_idx on public.ntm_codes(expires_at);
 

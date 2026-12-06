@@ -36,12 +36,16 @@ try {
 } catch {
   db = { ...emptyDb };
 }
-for (const key of ['users', 'tokens', 'conversations', 'emailAccounts', 'emailLinks']) {
-  if (!db[key] || typeof db[key] !== 'object') db[key] = {};
+
+function normalizeDb() {
+  for (const key of ['users', 'tokens', 'conversations', 'emailAccounts', 'emailLinks']) {
+    if (!db[key] || typeof db[key] !== 'object') db[key] = {};
+  }
+  for (const key of ['messages', 'reports', 'friendships', 'friendRequests', 'posts']) {
+    if (!Array.isArray(db[key])) db[key] = [];
+  }
 }
-for (const key of ['messages', 'reports', 'friendships', 'friendRequests', 'posts']) {
-  if (!Array.isArray(db[key])) db[key] = [];
-}
+normalizeDb();
 
 let saveTimer = null;
 function persist() {
@@ -49,6 +53,70 @@ function persist() {
   saveTimer = setTimeout(() => {
     fs.writeFile(DB_FILE, JSON.stringify(db), () => {});
   }, 60);
+  scheduleCloudSave();
+}
+
+// Render's web service has no persistent disk, so data/db.json is wiped on
+// every deploy. Chats, posts and friendships are therefore mirrored to one
+// jsonb row in Supabase and read back at boot, which is what keeps them alive
+// across code changes.
+const SUPA_STATE_ID = 'core';
+let cloudTimer = null;
+let cloudSaving = false;
+let cloudQueued = false;
+
+function scheduleCloudSave(delay = 700) {
+  if (!supabaseConfigured()) return;
+  clearTimeout(cloudTimer);
+  cloudTimer = setTimeout(() => { pushStateToSupabase(); }, delay);
+}
+
+async function pushStateToSupabase() {
+  if (!supabaseConfigured()) return false;
+  if (cloudSaving) {
+    cloudQueued = true;
+    return false;
+  }
+  cloudSaving = true;
+  let ok = false;
+  try {
+    // Snapshot first: db keeps changing while the request is in flight.
+    const snapshot = JSON.parse(JSON.stringify(db));
+    const res = await supa(`${SUPA_STATE}?on_conflict=id`, {
+      method: 'POST',
+      body: [{ id: SUPA_STATE_ID, data: snapshot, updated_at: new Date().toISOString() }],
+      prefer: 'resolution=merge-duplicates,return=minimal',
+    });
+    ok = res !== null;
+  } catch (err) {
+    console.warn('Could not save the store to Supabase', err.message);
+  } finally {
+    cloudSaving = false;
+    if (cloudQueued) {
+      cloudQueued = false;
+      scheduleCloudSave(0);
+    }
+  }
+  return ok;
+}
+
+async function loadStateFromSupabase() {
+  if (!supabaseConfigured()) {
+    console.warn('Supabase is not configured — chats and posts stay in data/db.json only.');
+    return;
+  }
+  const rows = await supa(`${SUPA_STATE}?select=data&id=eq.${q(SUPA_STATE_ID)}&limit=1`);
+  if (Array.isArray(rows) && rows[0] && rows[0].data && typeof rows[0].data === 'object') {
+    db = { ...emptyDb, ...rows[0].data };
+    normalizeDb();
+    console.log(
+      `Store loaded from Supabase: ${Object.keys(db.users).length} users, ` +
+      `${db.messages.length} messages, ${Object.keys(db.conversations).length} conversations`,
+    );
+    return;
+  }
+  // First boot after this change: seed the row from whatever the disk has.
+  await pushStateToSupabase();
 }
 
 const id = (prefix) => prefix + crypto.randomBytes(9).toString('hex');
@@ -63,6 +131,7 @@ const SUPABASE_KEY = String(process.env.SUPABASE_SERVICE_ROLE_KEY || process.env
 const SUPA_USERS = 'ntm_users';
 const SUPA_SESSIONS = 'ntm_sessions';
 const SUPA_CODES = 'ntm_codes';
+const SUPA_STATE = 'ntm_state';
 const CODE_TTL_MS = 15 * 60 * 1000;
 const CODE_MAX_ATTEMPTS = 6;
 const AUTH_SECRET = String(process.env.AUTH_SECRET || '') || SUPABASE_KEY || 'ntm-dev-secret';
@@ -1900,6 +1969,22 @@ io.on('connection', (socket) => {
   });
 });
 
+// Render sends SIGTERM before replacing an instance: save one last time so the
+// last few seconds of chat are not lost in the deploy.
+let shuttingDown = false;
+async function shutdown() {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  clearTimeout(saveTimer);
+  try { fs.writeFileSync(DB_FILE, JSON.stringify(db)); } catch { /* disk may be gone */ }
+  clearTimeout(cloudTimer);
+  await pushStateToSupabase();
+  process.exit(0);
+}
+process.on('SIGTERM', shutdown);
+process.on('SIGINT', shutdown);
+
+await loadStateFromSupabase();
 await loadAccounts();
 
 server.listen(PORT, '0.0.0.0', () => {
