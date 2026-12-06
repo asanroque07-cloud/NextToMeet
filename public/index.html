@@ -223,6 +223,8 @@
     <nav class="tabs" aria-label="Main">
       <button class="tab is-active" data-view="meet">Meet</button>
       <button class="tab" data-view="chats">Chats<span class="tab-count" id="chatCount" hidden></span></button>
+      <button class="tab" data-view="friends">Friends</button>
+      <button class="tab" data-view="feed">Feed</button>
       <button class="tab" data-view="profile">Profile</button>
     </nav>
     <button class="theme-btn" data-theme-toggle type="button" aria-label="Switch to light mode">
@@ -290,6 +292,7 @@
             <button class="ctl" id="chatToggle" title="Open the chat" aria-label="Open the chat"></button>
             <button class="ctl" id="addBtn" title="Add to my chats" aria-label="Add to my chats"></button>
             <button class="ctl danger" id="reportBtn" title="Report this account" aria-label="Report this account"></button>
+            <button class="ctl" id="fsBtn" title="Full screen" aria-label="Full screen"></button>
             <div class="spacer"></div>
             <button class="btn primary" id="nextBtn">Next <kbd>→</kbd></button>
             <button class="btn dark" id="stopBtn">Stop</button>
@@ -305,7 +308,10 @@
           <div class="conv-head">
             <div class="conv-head-row">
               <h2>Chats</h2>
-              <button class="req-btn" type="button" id="friendReqBtn">Requests<span class="req-count" id="friendReqCount" hidden>0</span></button>
+              <div class="conv-head-actions">
+                <button class="req-btn" type="button" id="newGroupBtn">New group</button>
+                <button class="req-btn" type="button" id="friendReqBtn">Requests<span class="req-count" id="friendReqCount" hidden>0</span></button>
+              </div>
             </div>
             <p class="hint">People you kept while meeting.</p>
           </div>
@@ -349,6 +355,51 @@
             </form>
           </div>
         </section>
+      </div>
+    </section>
+
+    <!-- ---------------------------- FRIENDS ---------------------------- -->
+    <section class="view" id="view-friends" hidden>
+      <div class="friends-view">
+        <div class="profile-card">
+          <h2>Find friends</h2>
+          <p class="hint">Search by nickname, send a request, and keep the people you like.</p>
+          <form class="friend-search" id="friendSearchForm">
+            <input id="friendSearchInput" type="text" maxlength="24" placeholder="Search by nickname…" autocomplete="off">
+            <button class="btn primary sm" type="submit">Search</button>
+          </form>
+          <div class="friend-list" id="friendSearchResults">
+            <p class="empty">Type at least two letters of someone's nickname.</p>
+          </div>
+        </div>
+
+        <div class="profile-card">
+          <h2>Requests</h2>
+          <p class="hint">Accept someone to add them to your friends.</p>
+          <div class="friend-list" id="friendRequestsInline"></div>
+        </div>
+
+        <div class="profile-card">
+          <h2>Your friends</h2>
+          <p class="hint">Tap a friend to see their profile.</p>
+          <div class="friend-list" id="friendsList"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ----------------------------- FEED ------------------------------ -->
+    <section class="view" id="view-feed" hidden>
+      <div class="feed">
+        <form class="profile-card feed-compose" id="postForm">
+          <h2>Share something</h2>
+          <p class="hint">Everyone on Next To Meet can see, like and comment on your posts.</p>
+          <textarea id="postInput" rows="3" maxlength="1000" placeholder="What's on your mind?" required></textarea>
+          <div class="row between">
+            <span class="fine" id="postCount">0 / 1000</span>
+            <button class="btn primary sm" type="submit" id="postBtn">Post</button>
+          </div>
+        </form>
+        <div class="feed-list" id="postList"></div>
       </div>
     </section>
 
@@ -401,6 +452,8 @@
   <nav class="tabbar" aria-label="Main">
     <button class="tab is-active" data-view="meet"><span class="ico">◉</span>Meet</button>
     <button class="tab" data-view="chats"><span class="ico">✉</span>Chats<span class="tab-count" id="chatCountMobile" hidden></span></button>
+    <button class="tab" data-view="friends"><span class="ico">👥</span>Friends</button>
+    <button class="tab" data-view="feed"><span class="ico">✦</span>Feed</button>
     <button class="tab" data-view="profile"><span class="ico">☺</span>Profile</button>
   </nav>
 </div>
@@ -476,6 +529,43 @@
     <div class="friend-list" id="forwardList"></div>
     <div class="row end">
       <button class="btn ghost" type="button" id="forwardCancel">Cancel</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="groupModal" hidden>
+  <div class="modal-card">
+    <h2>New group chat</h2>
+    <p class="hint">Name the group and pick the friends you want in it.</p>
+    <label class="field"><span>Group name</span><input id="groupName" maxlength="40" placeholder="Weekend crew"></label>
+    <div class="friend-list" id="groupFriendList"></div>
+    <p class="err" id="groupErr" role="alert"></p>
+    <div class="row end">
+      <button class="btn ghost" type="button" id="groupCancel">Cancel</button>
+      <button class="btn primary" type="button" id="groupCreate">Create group</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="profileModal" hidden>
+  <div class="modal-card profile-modal">
+    <div class="profile-top">
+      <span class="av xxl" id="friendProfileAvatar"></span>
+      <div>
+        <h2 id="friendProfileName">—</h2>
+        <div class="row gap"><span class="pill" id="friendProfileAge">—</span></div>
+      </div>
+    </div>
+    <p class="about" id="friendProfileAbout"></p>
+    <div class="stats">
+      <div><strong id="friendProfileFriends">0</strong><span>friends</span></div>
+      <div><strong id="friendProfilePosts">0</strong><span>posts</span></div>
+      <div><strong id="friendProfileJoined">—</strong><span>member since</span></div>
+    </div>
+    <p class="err" id="friendProfileErr" role="alert"></p>
+    <div class="row end">
+      <button class="btn ghost" type="button" id="friendProfileClose">Close</button>
+      <button class="btn primary" type="button" id="friendProfileMessage">Message</button>
     </div>
   </div>
 </div>

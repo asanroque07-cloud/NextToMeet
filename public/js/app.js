@@ -28,6 +28,9 @@ const icons = {
   image: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3.5" width="18" height="17" rx="3"/><circle cx="8.8" cy="9" r="1.8"/><path d="M21 15.5 16 10 5 20.5"/></svg>',
   video: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="5" width="19" height="14" rx="3"/><path d="M8 5v14M16 5v14M2.5 10.5h19M2.5 14.5h19"/></svg>',
   chat: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a8 8 0 0 1-8 8H8l-4.5 2.2V12a8 8 0 0 1 8-8H13a8 8 0 0 1 8 8Z"/><path d="M8.5 11h7M8.5 14.5h4"/></svg>',
+  expand: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3H3v6M15 3h6v6M21 15v6h-6M3 15v6h6"/></svg>',
+  collapse: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9h6V3M21 9h-6V3M21 15h-6v6M3 15h6v6"/></svg>',
+  plus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>',
 };
 
 const state = {
@@ -70,6 +73,12 @@ const state = {
   editing: null,
   sheetMessage: null,
   forwardMessage: null,
+  friendsDetail: [],
+  friendResults: [],
+  friendProfile: null,
+  groupPicked: new Set(),
+  posts: [],
+  cinema: false,
 };
 
 /* ------------------------------------------------------------------ theme */
@@ -307,6 +316,29 @@ function paintMediaNote() {
   note.textContent = '';
 }
 
+/* ---------------------------------------------------- fullscreen video */
+
+function setCinema(on) {
+  const next = Boolean(on);
+  if (state.cinema === next && !next) return;
+  state.cinema = next;
+  $('#view-meet').classList.toggle('cinema', next);
+  document.body.classList.toggle('cinema-lock', next);
+  const btn = $('#fsBtn');
+  if (btn) {
+    btn.innerHTML = next ? icons.collapse : icons.expand;
+    btn.title = next ? 'Exit full screen' : 'Full screen';
+    btn.setAttribute('aria-label', btn.title);
+  }
+  try {
+    if (next && !document.fullscreenElement && document.documentElement.requestFullscreen) {
+      document.documentElement.requestFullscreen().catch(() => {});
+    } else if (!next && document.fullscreenElement) {
+      document.exitFullscreen().catch(() => {});
+    }
+  } catch { /* fullscreen not available */ }
+}
+
 /* ------------------------------------------------------------ meet screen */
 
 function renderMeet() {
@@ -410,6 +442,7 @@ function sendRoomMessage(raw) {
 
 function teardownRoom({ keepMedia = false } = {}) {
   closeRoomLink();
+  if (state.cinema) setCinema(false);
   state.room = null;
   state.pendingRoomSignals = [];
   state.roomMessages = [];
@@ -489,13 +522,14 @@ function renderConversations() {
   list.innerHTML = state.conversations
     .map((conv) => {
       const unread = state.unread[conv.id] || 0;
+      const label = conv.group ? `👥 ${conv.partner.nickname}` : conv.partner.nickname;
       return `<button class="conv ${state.activeConv?.id === conv.id ? 'is-active' : ''}" data-conv="${conv.id}">
         ${avatarHTML(conv.partner)}
         <span class="conv-main">
-          <span class="conv-top"><strong>${esc(conv.partner.nickname)}</strong><time>${shortTime(conv.updatedAt)}</time></span>
+          <span class="conv-top"><strong>${esc(label)}</strong><time>${shortTime(conv.updatedAt)}</time></span>
           <span class="conv-last">${esc(previewText(conv.last))}</span>
         </span>
-        ${conv.online ? '<span class="online-dot"></span>' : ''}
+        ${conv.online && !conv.group ? '<span class="online-dot"></span>' : ''}
         ${unread ? `<span class="badge">${unread > 9 ? '9+' : unread}</span>` : ''}
       </button>`;
     })
@@ -518,8 +552,17 @@ function paintThreadHeader() {
   paintAvatar($('#threadAvatar'), conv.partner);
   $('#threadName').textContent = conv.partner.nickname;
   const status = $('#threadStatus');
-  status.textContent = conv.online ? 'Online' : 'Offline';
-  status.classList.toggle('online', Boolean(conv.online));
+  if (conv.group) {
+    status.textContent = `${(conv.members || []).length} members`;
+    status.classList.remove('online');
+  } else {
+    status.textContent = conv.online ? 'Online' : 'Offline';
+    status.classList.toggle('online', Boolean(conv.online));
+  }
+  for (const sel of ['#videoCallBtn', '#callBtn', '#friendBtn', '#threadReport']) {
+    const el = $(sel);
+    if (el) el.hidden = Boolean(conv.group);
+  }
   paintFriendButton();
 }
 
@@ -573,6 +616,9 @@ function renderThread() {
       if (m.kind === 'call' && !m.deleted) {
         return `<div class="msg system"><div class="bubble">📞 ${esc(m.text || 'Voice call')}</div></div>`;
       }
+      const sender = conv.group && !mine
+        ? (conv.members || []).find((member) => member.id === m.from)?.nickname || 'Member'
+        : '';
       const quote = m.reply && !m.deleted
         ? `<div class="reply-quote"><b>${esc(m.reply.from === state.user.id ? 'You' : (m.reply.name || conv.partner.nickname))}</b><span>${esc(m.reply.text || '')}</span></div>`
         : '';
@@ -589,6 +635,7 @@ function renderThread() {
       const flags = `${m.forwarded && !m.deleted ? '<span class="msg-flag">Forwarded</span>' : ''}${m.editedAt && !m.deleted ? '<span class="msg-flag">Edited</span>' : ''}`;
       return `<div class="msg ${side}" data-mid="${esc(m.id)}">
         <button class="msg-menu" type="button" data-msg-menu="${esc(m.id)}" aria-label="Message options">⋯</button>
+        ${sender ? `<span class="msg-sender">${esc(sender)}</span>` : ''}
         ${quote}${bubble}<span class="msg-time">${clockTime(m.at)}${flags}</span>
       </div>`;
     })
@@ -617,7 +664,8 @@ function startReply(message) {
   state.editing = null;
   state.replyTo = message;
   const conv = state.activeConv;
-  const who = message.from === state.user.id ? 'yourself' : conv.partner.nickname;
+  const sender = conv.group ? (conv.members || []).find((member) => member.id === message.from)?.nickname : '';
+  const who = message.from === state.user.id ? 'yourself' : sender || conv.partner.nickname;
   showComposeBanner(`Replying to ${who}`, messagePreview(message));
   $('#messageInput').focus();
 }
@@ -646,7 +694,8 @@ function openMessageSheet(messageId) {
   if (mine && !message.deleted && message.kind === 'text') actions.push(['edit', '✏️ Edit']);
   actions.push(['del-me', '🗑️ Delete for me']);
   if (mine && !message.deleted) actions.push(['del-all', '🚫 Delete for everyone']);
-  $('#msgSheetPreview').innerHTML = `<b>${esc(mine ? 'You' : conv.partner.nickname)}</b><span>${esc(messagePreview(message))}</span>`;
+  const senderName = conv.group ? (conv.members || []).find((member) => member.id === message.from)?.nickname : '';
+  $('#msgSheetPreview').innerHTML = `<b>${esc(mine ? 'You' : senderName || conv.partner.nickname)}</b><span>${esc(messagePreview(message))}</span>`;
   $('#msgSheetActions').innerHTML = actions
     .map(([action, label]) => `<button class="sheet-action" type="button" data-sheet-action="${action}">${label}</button>`)
     .join('');
@@ -905,25 +954,304 @@ function renderFriendBadge() {
   }
   paintFriendButton();
   renderFriendRequestList();
+  renderFriendsList();
 }
 
-function renderFriendRequestList() {
-  const box = $('#friendRequestList');
-  if (!box) return;
-  if (!state.friendRequests.length) {
-    box.innerHTML = '<p class="empty">No friend requests right now.</p>';
-    return;
-  }
-  box.innerHTML = state.friendRequests
+function requestRows(list) {
+  return list
     .map((r) => `<div class="friend-row">
       ${avatarHTML(r.from)}
-      <div class="friend-meta"><strong>${esc(r.from.nickname)}</strong><span>${r.from.age} · ${shortTime(r.at)}</span></div>
+      <button class="friend-meta friend-open" type="button" data-profile="${esc(r.from.id)}"><strong>${esc(r.from.nickname)}</strong><span>${r.from.age} · ${shortTime(r.at)}</span></button>
       <div class="friend-actions">
         <button class="btn primary sm" type="button" data-accept="${r.id}">Accept</button>
         <button class="btn ghost sm" type="button" data-decline="${r.id}">Decline</button>
       </div>
     </div>`)
     .join('');
+}
+
+function renderFriendRequestList() {
+  const html = state.friendRequests.length
+    ? requestRows(state.friendRequests)
+    : '<p class="empty">No friend requests right now.</p>';
+  const modalBox = $('#friendRequestList');
+  if (modalBox) modalBox.innerHTML = html;
+  const inlineBox = $('#friendRequestsInline');
+  if (inlineBox) inlineBox.innerHTML = html;
+}
+
+function renderFriendsList() {
+  const box = $('#friendsList');
+  if (!box) return;
+  if (!state.friendsDetail.length) {
+    box.innerHTML = '<p class="empty">No friends yet — search for someone above.</p>';
+    return;
+  }
+  box.innerHTML = state.friendsDetail
+    .map((friend) => `<div class="friend-row">
+      ${avatarHTML(friend)}
+      <button class="friend-meta friend-open" type="button" data-profile="${esc(friend.id)}">
+        <strong>${esc(friend.nickname)}</strong>
+        <span>${friend.age ? `${friend.age} · ` : ''}${esc(friend.about || 'View profile')}</span>
+      </button>
+      <div class="friend-actions">
+        <button class="btn ghost sm" type="button" data-profile="${esc(friend.id)}">Profile</button>
+      </div>
+    </div>`)
+    .join('');
+}
+
+function setFriends(list) {
+  state.friendsDetail = Array.isArray(list) ? list : [];
+  state.friends = new Set(state.friendsDetail.map((f) => f.id));
+  renderBadgeOnly();
+  renderFriendsList();
+  renderGroupFriendList();
+  renderFriendSearchResults();
+}
+
+function renderBadgeOnly() {
+  const count = state.friendRequests.length;
+  const el = $('#friendReqCount');
+  if (el) {
+    el.hidden = count === 0;
+    el.textContent = count > 9 ? '9+' : String(count);
+  }
+  paintFriendButton();
+}
+
+function friendRowStatus(user) {
+  if (user.friend || state.friends.has(user.id)) return '<span class="pill">Friends</span>';
+  if (user.incoming || state.friendRequests.some((r) => r.from?.id === user.id)) {
+    return `<button class="btn primary sm" type="button" data-accept-from="${esc(user.id)}">Accept</button>`;
+  }
+  if (user.requested || state.friendSent.has(user.id)) return '<span class="pill">Requested</span>';
+  return `<button class="btn primary sm" type="button" data-add-friend="${esc(user.id)}">Add</button>`;
+}
+
+function renderFriendSearchResults() {
+  const box = $('#friendSearchResults');
+  if (!box) return;
+  if (!state.friendResults.length) return;
+  box.innerHTML = state.friendResults
+    .map((user) => `<div class="friend-row">
+      ${avatarHTML(user)}
+      <button class="friend-meta friend-open" type="button" data-profile="${esc(user.id)}">
+        <strong>${esc(user.nickname)}</strong><span>${user.age ? `${user.age} · ` : ''}${esc(user.about || 'No bio yet')}</span>
+      </button>
+      <div class="friend-actions">${friendRowStatus(user)}</div>
+    </div>`)
+    .join('');
+}
+
+function searchFriends(q) {
+  const box = $('#friendSearchResults');
+  if (!state.socket?.connected) return toast('Still connecting — one moment.', 'bad');
+  state.socket.emit('friend:search', { q }, (res) => {
+    if (res?.error) return toast(res.error, 'bad');
+    state.friendResults = res.users || [];
+    if (!state.friendResults.length) {
+      if (box) box.innerHTML = `<p class="empty">Nobody matches “${esc(q)}”. Try another nickname.</p>`;
+      return;
+    }
+    renderFriendSearchResults();
+  });
+}
+
+function sendFriendRequest(userId) {
+  state.socket.emit('friend:request', { targetId: userId }, (res) => {
+    if (res?.error) return toast(res.error, 'bad');
+    state.friendSent.add(userId);
+    state.friendResults = state.friendResults.map((u) => (u.id === userId ? { ...u, requested: true } : u));
+    renderFriendSearchResults();
+    toast('Friend request sent.');
+  });
+}
+
+function openFriendProfile(user) {
+  if (!user?.id) return;
+  state.friendProfile = { ...user };
+  renderFriendProfile();
+  $('#profileModal').hidden = false;
+  fetch(`/api/users/${encodeURIComponent(user.id)}`, {
+    headers: { Authorization: `Bearer ${state.token}` },
+  })
+    .then(async (res) => {
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Could not load that profile.');
+      state.friendProfile = { ...state.friendProfile, ...data.profile };
+      renderFriendProfile();
+    })
+    .catch((err) => { $('#friendProfileErr').textContent = err.message; });
+}
+
+function renderFriendProfile() {
+  const p = state.friendProfile;
+  if (!p) return;
+  paintAvatar($('#friendProfileAvatar'), p);
+  $('#friendProfileName').textContent = p.nickname || 'Member';
+  $('#friendProfileAge').textContent = p.age ? `${p.age} years old` : 'Member';
+  $('#friendProfileAbout').textContent = p.about || 'No bio yet.';
+  $('#friendProfileFriends').textContent = Number.isFinite(p.friendCount) ? String(p.friendCount) : '—';
+  $('#friendProfilePosts').textContent = Number.isFinite(p.postCount) ? String(p.postCount) : '—';
+  $('#friendProfileJoined').textContent = p.joinedAt
+    ? new Date(p.joinedAt).toLocaleDateString([], { month: 'short', year: 'numeric' })
+    : '—';
+  $('#friendProfileErr').textContent = '';
+  const msg = $('#friendProfileMessage');
+  if (msg) msg.textContent = p.friend ? 'Message' : 'Message';
+}
+
+function messageFriend() {
+  const p = state.friendProfile;
+  if (!p?.id) return;
+  const existing = state.conversations.find((c) => !c.group && c.partner?.id === p.id)?.id || p.conversationId;
+  $('#profileModal').hidden = true;
+  if (existing) {
+    setView('chats');
+    openConversation(existing);
+    return;
+  }
+  state.socket.emit('chat:add', { targetId: p.id }, (res) => {
+    if (res?.error) return toast(res.error, 'bad');
+    upsertConversation(res.conversation);
+    setView('chats');
+    openConversation(res.conversation.id);
+  });
+}
+
+/* ------------------------------------------------------------------ groups */
+
+function renderGroupFriendList() {
+  const box = $('#groupFriendList');
+  if (!box) return;
+  if (!state.friendsDetail.length) {
+    box.innerHTML = '<p class="empty">Add friends first — search for people in the Friends menu.</p>';
+    return;
+  }
+  box.innerHTML = state.friendsDetail
+    .map((friend) => `<label class="pick-row">
+      <input type="checkbox" data-group-pick="${esc(friend.id)}" ${state.groupPicked.has(friend.id) ? 'checked' : ''}>
+      ${avatarHTML(friend)}
+      <span class="friend-meta"><strong>${esc(friend.nickname)}</strong><span>${friend.age ? `${friend.age} · ` : ''}${esc(friend.about || '')}</span></span>
+    </label>`)
+    .join('');
+}
+
+function openGroupModal() {
+  state.groupPicked = new Set();
+  const name = $('#groupName');
+  if (name) name.value = '';
+  $('#groupErr').textContent = '';
+  renderGroupFriendList();
+  $('#groupModal').hidden = false;
+  name?.focus();
+}
+
+function closeGroupModal() {
+  $('#groupModal').hidden = true;
+}
+
+function createGroup() {
+  const name = $('#groupName').value.trim();
+  const memberIds = [...state.groupPicked];
+  const err = $('#groupErr');
+  err.textContent = '';
+  if (name.length < 2) { err.textContent = 'Give the group a name (2–40 characters).'; return; }
+  if (!memberIds.length) { err.textContent = 'Pick at least one friend for the group.'; return; }
+  const btn = $('#groupCreate');
+  btn.disabled = true;
+  state.socket.emit('group:create', { name, memberIds }, (res) => {
+    btn.disabled = false;
+    if (res?.error) { err.textContent = res.error; return; }
+    closeGroupModal();
+    upsertConversation(res.conversation);
+    setView('chats');
+    openConversation(res.conversation.id);
+    toast(`Group “${res.conversation.partner.nickname}” created.`);
+  });
+}
+
+/* -------------------------------------------------------------------- feed */
+
+async function loadFeed() {
+  const list = $('#postList');
+  if (!list) return;
+  if (!state.posts.length) list.innerHTML = '<p class="hint" style="text-align:center;padding:1rem">Loading posts…</p>';
+  try {
+    const res = await fetch('/api/posts', { headers: { Authorization: `Bearer ${state.token}` } });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Could not load the feed.');
+    state.posts = data.posts || [];
+    renderFeed();
+  } catch (err) {
+    if (list) list.innerHTML = `<p class="empty">${esc(err.message)}</p>`;
+  }
+}
+
+function renderFeed() {
+  const list = $('#postList');
+  if (!list) return;
+  if (!state.posts.length) {
+    list.innerHTML = '<p class="empty">No posts yet. Be the first to share something.</p>';
+    return;
+  }
+  list.innerHTML = state.posts
+    .map((post) => {
+      const comments = (post.comments || []).length
+        ? post.comments.map((c) => `<div class="comment">
+            <button class="comment-who" type="button" data-profile="${esc(c.author.id)}">${esc(c.author.nickname)}</button>
+            <span>${esc(c.text)}</span>
+            <time>${shortTime(c.at)}</time>
+          </div>`).join('')
+        : '';
+      return `<article class="post" data-post="${esc(post.id)}">
+        <header class="post-head">
+          <button class="post-author" type="button" data-profile="${esc(post.author.id)}">
+            ${avatarHTML(post.author)}
+            <span><strong>${esc(post.author.nickname)}</strong><small>${post.author.age ? `${post.author.age} · ` : ''}${shortTime(post.at)}</small></span>
+          </button>
+        </header>
+        <p class="post-text">${esc(post.text)}</p>
+        <div class="post-actions">
+          <button class="post-btn ${post.likedByMe ? 'liked' : ''}" type="button" data-like="${esc(post.id)}">♥ ${post.likeCount}</button>
+          <span class="post-btn">💬 ${(post.comments || []).length}</span>
+        </div>
+        <div class="post-comments">${comments}</div>
+        <form class="comment-form" data-comment-form="${esc(post.id)}">
+          <input maxlength="500" placeholder="Write a comment…" autocomplete="off">
+          <button class="btn primary sm" type="submit">Send</button>
+        </form>
+      </article>`;
+    })
+    .join('');
+}
+
+function replacePost(post) {
+  if (!post?.id) return;
+  state.posts = state.posts.map((p) => (p.id === post.id ? post : p));
+  renderFeed();
+}
+
+async function toggleLike(postId) {
+  const { ok, data } = await postJson(`/api/posts/${encodeURIComponent(postId)}/like`, {}, state.token);
+  if (!ok) return toast(data.error || 'Could not like that post.', 'bad');
+  replacePost(data.post);
+}
+
+async function addComment(postId, text) {
+  const { ok, data } = await postJson(`/api/posts/${encodeURIComponent(postId)}/comments`, { text }, state.token);
+  if (!ok) return toast(data.error || 'Could not add the comment.', 'bad');
+  replacePost(data.post);
+}
+
+function openFriends() {
+  renderFriendRequestList();
+  $('#friendsModal').hidden = false;
+}
+
+function closeFriends() {
+  $('#friendsModal').hidden = true;
 }
 
 function paintFriendButton() {
@@ -938,15 +1266,6 @@ function paintFriendButton() {
   btn.disabled = isFriend;
   btn.title = isFriend ? 'Friends' : incoming ? 'They sent you a friend request' : sent ? 'Friend request sent' : 'Send friend request';
   btn.setAttribute('aria-label', btn.title);
-}
-
-function openFriends() {
-  renderFriendRequestList();
-  $('#friendsModal').hidden = false;
-}
-
-function closeFriends() {
-  $('#friendsModal').hidden = true;
 }
 
 /* ------------------------------------------------------------------- auth */
@@ -1341,6 +1660,7 @@ $('#reportForm').addEventListener('submit', (e) => {
 /* ------------------------------------------------------------------ views */
 
 function setView(view) {
+  if (view !== 'meet' && state.cinema) setCinema(false);
   state.view = view;
   for (const section of $$('.view')) section.hidden = section.id !== `view-${view}`;
   for (const tab of $$('.tab')) tab.classList.toggle('is-active', tab.dataset.view === view);
@@ -1348,6 +1668,11 @@ function setView(view) {
     renderConversations();
     if (!state.activeConv) $('#threadEmpty').hidden = false;
   }
+  if (view === 'friends') {
+    renderFriendRequestList();
+    renderFriendsList();
+  }
+  if (view === 'feed') loadFeed();
   if (view === 'profile') renderProfile();
   if (view === 'meet') renderMeet();
 }
@@ -1410,6 +1735,7 @@ function connect() {
   socket.on('session:ready', (payload) => {
     state.user = payload.user;
     state.conversations = payload.conversations || [];
+    state.friendsDetail = payload.friendsDetail || [];
     state.friends = new Set(payload.friends || []);
     state.friendRequests = payload.friendRequests || [];
     state.friendSent = new Set(payload.friendSent || []);
@@ -1500,11 +1826,12 @@ function connect() {
     updateChatCount();
   });
 
-  socket.on('dm:typing', ({ conversationId }) => {
+  socket.on('dm:typing', ({ conversationId, name }) => {
     if (state.activeConv?.id !== conversationId) return;
     const row = $('#typingRow');
     row.hidden = false;
-    row.textContent = `${state.activeConv.partner.nickname} is typing…`;
+    const who = state.activeConv.group ? (name || 'Someone') : state.activeConv.partner.nickname;
+    row.textContent = `${who} is typing…`;
     clearTimeout(state.typingTimer);
     state.typingTimer = setTimeout(() => { row.hidden = true; }, 2600);
   });
@@ -1556,6 +1883,10 @@ function connect() {
     renderCall();
   });
 
+  socket.on('friends:list', ({ friends }) => {
+    setFriends(friends || []);
+  });
+
   socket.on('friend:incoming', ({ request }) => {
     if (!request?.from) return;
     if (!state.friendRequests.some((r) => r.id === request.id)) state.friendRequests.push(request);
@@ -1566,8 +1897,21 @@ function connect() {
   socket.on('friend:resolved', ({ requestId, status, from, partner }) => {
     state.friendRequests = state.friendRequests.filter((r) => r.id !== requestId);
     if (partner?.id) state.friendSent.delete(partner.id);
-    if (status === 'accepted' && partner?.id) state.friends.add(partner.id);
+    if (status === 'accepted' && partner?.id) {
+      state.friends.add(partner.id);
+      if (!state.friendsDetail.some((f) => f.id === partner.id)) {
+        state.friendsDetail.push({
+          id: partner.id,
+          nickname: partner.nickname,
+          age: partner.age,
+          about: partner.about || '',
+          hue: partner.hue,
+          joinedAt: partner.joinedAt,
+        });
+      }
+    }
     renderFriendBadge();
+    renderFriendSearchResults();
     if (partner && from === state.user.id) {
       toast(
         status === 'accepted' ? `${partner.nickname} accepted your friend request.` : `${partner.nickname} declined your friend request.`,
@@ -1681,6 +2025,7 @@ function wireUI() {
   $('#attachImage').innerHTML = icons.image;
   $('#attachVideo').innerHTML = icons.video;
   $('#chatToggle').innerHTML = icons.chat;
+  $('#fsBtn').innerHTML = icons.expand;
   $('#roomEmoji').innerHTML = ROOM_EMOJI.map((e) => `<button type="button" data-emoji="${e}" aria-label="Send ${e}">${e}</button>`).join('');
   $('#roomEmoji').addEventListener('click', (event) => {
     const btn = event.target.closest('[data-emoji]');
@@ -1785,14 +2130,117 @@ function wireUI() {
   $('#friendsModal').addEventListener('click', (e) => {
     if (e.target === $('#friendsModal')) closeFriends();
   });
-  $('#friendRequestList').addEventListener('click', (e) => {
+  const handleFriendClick = (e) => {
     const accept = e.target.closest('[data-accept]');
     const decline = e.target.closest('[data-decline]');
     const requestId = accept?.dataset.accept || decline?.dataset.decline;
-    if (!requestId) return;
-    state.socket.emit('friend:respond', { requestId, accept: Boolean(accept) }, (res) => {
-      if (res?.error) toast(res.error, 'bad');
-    });
+    if (requestId) {
+      state.socket.emit('friend:respond', { requestId, accept: Boolean(accept) }, (res) => {
+        if (res?.error) toast(res.error, 'bad');
+      });
+      return;
+    }
+    const add = e.target.closest('[data-add-friend]');
+    if (add) {
+      sendFriendRequest(add.dataset.addFriend);
+      return;
+    }
+    const acceptFrom = e.target.closest('[data-accept-from]');
+    if (acceptFrom) {
+      const request = state.friendRequests.find((r) => r.from?.id === acceptFrom.dataset.acceptFrom);
+      if (request) {
+        state.socket.emit('friend:respond', { requestId: request.id, accept: true }, (res) => {
+          if (res?.error) toast(res.error, 'bad');
+        });
+      }
+      return;
+    }
+    const profile = e.target.closest('[data-profile]');
+    if (profile) {
+      const known = [...state.friendsDetail, ...state.friendResults, ...state.friendRequests.map((r) => r.from)]
+        .find((u) => u?.id === profile.dataset.profile) || state.posts
+        .flatMap((p) => [p.author, ...(p.comments || []).map((c) => c.author)])
+        .find((u) => u?.id === profile.dataset.profile);
+      if (known) openFriendProfile(known);
+    }
+  };
+  for (const sel of ['#friendRequestList', '#friendRequestsInline', '#friendsList', '#friendSearchResults']) {
+    $(sel)?.addEventListener('click', handleFriendClick);
+  }
+
+  $('#friendSearchForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const q = $('#friendSearchInput').value.trim();
+    if (q.length < 2) return toast('Type at least two letters of a nickname.', 'bad');
+    $('#friendSearchResults').innerHTML = '<p class="hint">Searching…</p>';
+    searchFriends(q);
+  });
+
+  $('#newGroupBtn').addEventListener('click', openGroupModal);
+  $('#groupCancel').addEventListener('click', closeGroupModal);
+  $('#groupModal').addEventListener('click', (e) => {
+    if (e.target === $('#groupModal')) closeGroupModal();
+  });
+  $('#groupCreate').addEventListener('click', createGroup);
+  $('#groupFriendList').addEventListener('change', (e) => {
+    const box = e.target.closest('[data-group-pick]');
+    if (!box) return;
+    if (box.checked) state.groupPicked.add(box.dataset.groupPick);
+    else state.groupPicked.delete(box.dataset.groupPick);
+  });
+
+  $('#friendProfileClose').addEventListener('click', () => { $('#profileModal').hidden = true; });
+  $('#profileModal').addEventListener('click', (e) => {
+    if (e.target === $('#profileModal')) $('#profileModal').hidden = true;
+  });
+  $('#friendProfileMessage').addEventListener('click', messageFriend);
+
+  $('#postInput').addEventListener('input', () => {
+    $('#postCount').textContent = `${$('#postInput').value.length} / 1000`;
+  });
+  $('#postForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const input = $('#postInput');
+    const text = input.value.trim();
+    if (!text) return;
+    const btn = $('#postBtn');
+    btn.disabled = true;
+    const { ok, data } = await postJson('/api/posts', { text }, state.token);
+    btn.disabled = false;
+    if (!ok) return toast(data.error || 'Could not post that.', 'bad');
+    input.value = '';
+    $('#postCount').textContent = '0 / 1000';
+    state.posts.unshift(data.post);
+    renderFeed();
+    toast('Posted to the feed.');
+  });
+  $('#postList').addEventListener('click', (e) => {
+    const like = e.target.closest('[data-like]');
+    if (like) return toggleLike(like.dataset.like);
+    const profile = e.target.closest('[data-profile]');
+    if (!profile) return;
+    const author = state.posts
+      .flatMap((p) => [p.author, ...(p.comments || []).map((c) => c.author)])
+      .find((u) => u?.id === profile.dataset.profile);
+    if (author) openFriendProfile(author);
+  });
+  $('#postList').addEventListener('submit', (e) => {
+    const form = e.target.closest('[data-comment-form]');
+    if (!form) return;
+    e.preventDefault();
+    const input = form.querySelector('input');
+    const text = input.value.trim();
+    if (!text) return;
+    form.reset();
+    addComment(form.dataset.commentForm, text);
+  });
+
+  $('#fsBtn').addEventListener('click', () => setCinema(!state.cinema));
+  document.addEventListener('fullscreenchange', () => {
+    if (!document.fullscreenElement && state.cinema) setCinema(false);
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && state.cinema) setCinema(false);
   });
 
   $('#callActions').addEventListener('click', (e) => {

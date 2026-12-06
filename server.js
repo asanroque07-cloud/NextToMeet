@@ -26,6 +26,7 @@ const emptyDb = {
   reports: [],
   friendships: [],
   friendRequests: [],
+  posts: [],
   emailAccounts: {},
   emailLinks: {},
 };
@@ -38,7 +39,7 @@ try {
 for (const key of ['users', 'tokens', 'conversations', 'emailAccounts', 'emailLinks']) {
   if (!db[key] || typeof db[key] !== 'object') db[key] = {};
 }
-for (const key of ['messages', 'reports', 'friendships', 'friendRequests']) {
+for (const key of ['messages', 'reports', 'friendships', 'friendRequests', 'posts']) {
   if (!Array.isArray(db[key])) db[key] = [];
 }
 
@@ -315,6 +316,19 @@ function publicUser(u) {
     hue: u.hue,
     joinedAt: u.createdAt,
     email: u.email || '',
+  };
+}
+
+// What another signed-in user may see about someone: never the Gmail address.
+function briefUser(u) {
+  if (!u) return null;
+  return {
+    id: u.id,
+    nickname: u.nickname,
+    about: u.about || '',
+    age: u.age,
+    hue: u.hue,
+    joinedAt: u.createdAt,
   };
 }
 
@@ -1080,6 +1094,110 @@ app.post('/api/upload', express.raw({ type: () => true, limit: '30mb' }), (req, 
   res.json({ url: `/uploads/${name}`, mime, size: body.length });
 });
 
+/* ------------------------------------------------------------ people & feed */
+
+app.get('/api/users/:id', (req, res) => {
+  const me = userFromRequest(req);
+  if (!me) return authError(res, 401, 'Not signed in.');
+  const user = db.users[req.params.id];
+  if (!user) return authError(res, 404, 'That account is not available.');
+
+  const myFriends = friendIdsFor(me.id);
+  const incoming = db.friendRequests.find(
+    (r) => r.status === 'pending' && r.from === user.id && r.to === me.id
+  );
+  const sent = db.friendRequests.find(
+    (r) => r.status === 'pending' && r.from === me.id && r.to === user.id
+  );
+  const direct = Object.values(db.conversations).find(
+    (c) => (c.kind || 'direct') === 'direct' && c.members.includes(me.id) && c.members.includes(user.id)
+  );
+
+  res.json({
+    profile: {
+      ...briefUser(user),
+      friend: myFriends.includes(user.id),
+      incomingRequestId: incoming ? incoming.id : null,
+      requested: Boolean(sent),
+      friendCount: friendIdsFor(user.id).length,
+      postCount: db.posts.filter((p) => p.authorId === user.id).length,
+      conversationId: direct ? direct.id : null,
+    },
+  });
+});
+
+function postAuthor(authorId) {
+  return briefUser(db.users[authorId]) || { id: authorId, nickname: 'Former member', hue: 260, age: 0 };
+}
+
+function serializePost(post, meId) {
+  const likes = Array.isArray(post.likes) ? post.likes : [];
+  return {
+    id: post.id,
+    text: post.text,
+    at: post.at,
+    author: postAuthor(post.authorId),
+    likeCount: likes.length,
+    likedByMe: Boolean(meId && likes.includes(meId)),
+    mine: post.authorId === meId,
+    comments: (post.comments || []).map((c) => ({
+      id: c.id,
+      text: c.text,
+      at: c.at,
+      author: postAuthor(c.authorId),
+    })),
+  };
+}
+
+app.get('/api/posts', (req, res) => {
+  const me = userFromRequest(req);
+  if (!me) return authError(res, 401, 'Not signed in.');
+  const posts = [...db.posts]
+    .sort((a, b) => b.at - a.at)
+    .slice(0, 60)
+    .map((p) => serializePost(p, me.id));
+  res.json({ posts });
+});
+
+app.post('/api/posts', (req, res) => {
+  const me = userFromRequest(req);
+  if (!me) return authError(res, 401, 'Not signed in.');
+  const text = String(req.body?.text || '').trim().slice(0, 1000);
+  if (text.length < 1) return authError(res, 400, 'Write something before posting.');
+  const post = { id: id('p_'), authorId: me.id, text, likes: [], comments: [], at: Date.now() };
+  db.posts.push(post);
+  if (db.posts.length > 3000) db.posts = db.posts.slice(-2000);
+  persist();
+  res.json({ post: serializePost(post, me.id) });
+});
+
+app.post('/api/posts/:id/like', (req, res) => {
+  const me = userFromRequest(req);
+  if (!me) return authError(res, 401, 'Not signed in.');
+  const post = db.posts.find((p) => p.id === req.params.id);
+  if (!post) return authError(res, 404, 'That post is no longer available.');
+  post.likes = Array.isArray(post.likes) ? post.likes : [];
+  const index = post.likes.indexOf(me.id);
+  if (index >= 0) post.likes.splice(index, 1);
+  else post.likes.push(me.id);
+  persist();
+  res.json({ post: serializePost(post, me.id) });
+});
+
+app.post('/api/posts/:id/comments', (req, res) => {
+  const me = userFromRequest(req);
+  if (!me) return authError(res, 401, 'Not signed in.');
+  const post = db.posts.find((p) => p.id === req.params.id);
+  if (!post) return authError(res, 404, 'That post is no longer available.');
+  const text = String(req.body?.text || '').trim().slice(0, 500);
+  if (!text) return authError(res, 400, 'Write a comment first.');
+  post.comments = Array.isArray(post.comments) ? post.comments : [];
+  post.comments.push({ id: id('cm_'), authorId: me.id, text, at: Date.now() });
+  if (post.comments.length > 500) post.comments = post.comments.slice(-300);
+  persist();
+  res.json({ post: serializePost(post, me.id) });
+});
+
 app.get('/api/config', async (_req, res) => {
   // Token state, the From address actually used, the last sends and any bounce
   // notifications found in the sending inbox.
@@ -1110,10 +1228,10 @@ const socketOf = (userId) => online.get(userId) || null;
 
 function conversationFor(a, b) {
   const found = Object.values(db.conversations).find(
-    (c) => c.members.includes(a) && c.members.includes(b)
+    (c) => (c.kind || 'direct') === 'direct' && c.members.includes(a) && c.members.includes(b)
   );
   if (found) return found;
-  const conv = { id: id('c_'), members: [a, b], createdAt: Date.now(), updatedAt: Date.now() };
+  const conv = { id: id('c_'), kind: 'direct', members: [a, b], createdAt: Date.now(), updatedAt: Date.now() };
   db.conversations[conv.id] = conv;
   persist();
   return conv;
@@ -1128,11 +1246,31 @@ function dmPreview(message) {
 }
 
 function serializeConversation(conv, meId) {
-  const otherId = conv.members.find((m) => m !== meId);
+  const group = conv.kind === 'group';
+  const otherId = group ? null : conv.members.find((m) => m !== meId);
   const messages = db.messages.filter(
     (m) => m.conversationId === conv.id && !(m.hiddenFor || []).includes(meId)
   );
   const last = messages[messages.length - 1] || null;
+  if (group) {
+    return {
+      id: conv.id,
+      group: true,
+      name: conv.name || 'Group',
+      owner: conv.owner === meId,
+      members: conv.members.map((memberId) => briefUser(db.users[memberId])).filter(Boolean),
+      partner: {
+        id: conv.id,
+        nickname: conv.name || 'Group',
+        hue: Number(conv.hue) || 300,
+        age: '',
+        group: true,
+      },
+      online: conv.members.some((m) => m !== meId && online.has(m)),
+      last,
+      updatedAt: conv.updatedAt,
+    };
+  }
   return {
     id: conv.id,
     partner: publicUser(db.users[otherId]),
@@ -1165,7 +1303,13 @@ function friendStateFor(userId) {
   const friendSent = db.friendRequests
     .filter((r) => r.from === userId && r.status === 'pending')
     .map((r) => r.to);
-  return { friends: friendIdsFor(userId), friendRequests, friendSent };
+  const friendIds = friendIdsFor(userId);
+  return {
+    friends: friendIds,
+    friendsDetail: friendIds.map((memberId) => briefUser(db.users[memberId])).filter(Boolean),
+    friendRequests,
+    friendSent,
+  };
 }
 
 function removeFromQueue(userId) {
@@ -1431,9 +1575,10 @@ io.on('connection', (socket) => {
     conv.updatedAt = Date.now();
     persist();
 
-    const otherId = conv.members.find((m) => m !== userId);
-    io.to('u:' + otherId).emit('dm:new', { message: record, conversationId });
-    socket.emit('dm:new', { message: record, conversationId });
+    for (const memberId of conv.members) {
+      if (memberId === userId) socket.emit('dm:new', { message: record, conversationId });
+      else io.to('u:' + memberId).emit('dm:new', { message: record, conversationId });
+    }
     ack(cb, { message: record });
   });
 
@@ -1525,20 +1670,72 @@ io.on('connection', (socket) => {
     target.updatedAt = record.at;
     persist();
 
-    const otherId = target.members.find((m) => m !== userId);
-    io.to('u:' + otherId).emit('dm:new', { message: record, conversationId });
-    socket.emit('dm:new', { message: record, conversationId });
+    for (const memberId of target.members) {
+      if (memberId === userId) socket.emit('dm:new', { message: record, conversationId });
+      else io.to('u:' + memberId).emit('dm:new', { message: record, conversationId });
+    }
     ack(cb, { message: record });
   });
 
   socket.on('dm:typing', ({ conversationId } = {}) => {
     const conv = db.conversations[conversationId];
     if (!conv || !conv.members.includes(userId)) return;
-    const otherId = conv.members.find((m) => m !== userId);
-    io.to('u:' + otherId).emit('dm:typing', { conversationId, userId });
+    for (const memberId of conv.members) {
+      if (memberId !== userId) {
+        io.to('u:' + memberId).emit('dm:typing', { conversationId, userId, name: user.nickname });
+      }
+    }
+  });
+
+  socket.on('group:create', ({ name, memberIds } = {}, cb) => {
+    const title = String(name || '').trim().replace(/\s+/g, ' ').slice(0, 40);
+    if (title.length < 2) return ack(cb, { error: 'Give the group a name (2–40 characters).' });
+    const friends = friendIdsFor(userId);
+    const picked = [...new Set((Array.isArray(memberIds) ? memberIds : []).filter((memberId) => friends.includes(memberId)))];
+    if (!picked.length) return ack(cb, { error: 'Pick at least one friend for the group.' });
+    if (picked.length > 20) return ack(cb, { error: 'A group can have up to 20 friends.' });
+
+    const conv = {
+      id: id('c_'),
+      kind: 'group',
+      name: title,
+      owner: userId,
+      members: [userId, ...picked],
+      hue: crypto.randomInt(0, 360),
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+    db.conversations[conv.id] = conv;
+    persist();
+    for (const memberId of conv.members) {
+      io.to('u:' + memberId).emit('conversation:new', serializeConversation(conv, memberId));
+    }
+    ack(cb, { conversation: serializeConversation(conv, userId) });
   });
 
   /* --------------------------------------------------------------- friends */
+
+  socket.on('friend:search', ({ q } = {}, cb) => {
+    const term = String(q || '').trim().toLowerCase();
+    if (term.length < 2) return ack(cb, { users: [] });
+    const friends = new Set(friendIdsFor(userId));
+    const incoming = new Set(
+      db.friendRequests.filter((r) => r.to === userId && r.status === 'pending').map((r) => r.from)
+    );
+    const sent = new Set(
+      db.friendRequests.filter((r) => r.from === userId && r.status === 'pending').map((r) => r.to)
+    );
+    const users = Object.values(db.users)
+      .filter((u) => u.id !== userId && String(u.nickname || '').toLowerCase().includes(term))
+      .slice(0, 20)
+      .map((u) => ({
+        ...briefUser(u),
+        friend: friends.has(u.id),
+        incoming: incoming.has(u.id),
+        requested: sent.has(u.id),
+      }));
+    ack(cb, { users });
+  });
 
   socket.on('friend:request', ({ targetId } = {}, cb) => {
     const target = db.users[targetId];
@@ -1586,6 +1783,9 @@ io.on('connection', (socket) => {
         from: request.from,
         to: request.to,
         partner: publicUser(db.users[uid === request.from ? request.to : request.from]),
+      });
+      io.to('u:' + uid).emit('friends:list', {
+        friends: friendIdsFor(uid).map((memberId) => briefUser(db.users[memberId])).filter(Boolean),
       });
     }
     ack(cb, { ok: true });
