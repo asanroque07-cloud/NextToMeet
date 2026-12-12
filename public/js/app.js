@@ -31,6 +31,10 @@ const icons = {
   expand: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3H3v6M15 3h6v6M21 15v6h-6M3 15v6h6"/></svg>',
   collapse: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9h6V3M21 9h-6V3M21 15h-6v6M3 15h6v6"/></svg>',
   plus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>',
+  meet: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="6" width="13" height="12" rx="3"/><path d="M15.5 10.5 21.5 7v10l-6-3.5z"/></svg>',
+  users: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3.4"/><path d="M2.8 20.3a6.4 6.4 0 0 1 12.4 0"/><path d="M16.4 5.2a3.4 3.4 0 0 1 0 6.4M17.7 14.4a6.4 6.4 0 0 1 3.5 5.9"/></svg>',
+  spark: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.8l2.1 5.9 5.9 2.1-5.9 2.1L12 18.8l-2.1-5.9L4 10.8l5.9-2.1z"/><path d="M18.4 16.6l.9 2.3 2.3.9-2.3.9-.9 2.3-.9-2.3-2.3-.9 2.3-.9z"/></svg>',
+  user: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="3.6"/><path d="M4.6 20.4a7.4 7.4 0 0 1 14.8 0"/></svg>',
 };
 
 const state = {
@@ -2205,6 +2209,11 @@ function wireUI() {
   $('#attachVideo').innerHTML = icons.video;
   $('#chatToggle').innerHTML = icons.chat;
   $('#fsBtn').innerHTML = icons.expand;
+  const tabIcons = { meet: icons.meet, chats: icons.chat, friends: icons.users, feed: icons.spark, profile: icons.user };
+  for (const tab of $$('.tabbar [data-view]')) {
+    const slot = $('.ico', tab);
+    if (slot && tabIcons[tab.dataset.view]) slot.innerHTML = tabIcons[tab.dataset.view];
+  }
   $('#roomEmoji').innerHTML = ROOM_EMOJI.map((e) => `<button type="button" data-emoji="${e}" aria-label="Send ${e}">${e}</button>`).join('');
   $('#roomEmoji').addEventListener('click', (event) => {
     const btn = event.target.closest('[data-emoji]');
@@ -2687,6 +2696,7 @@ function renderStorageStatus() {
     return;
   }
   const saved = s.lastSavedAt ? ` Last save ${new Date(s.lastSavedAt).toLocaleTimeString()}.` : '';
+  text.classList.toggle('is-live', Boolean(s.ready && s.lastSavedAt));
   if (s.ready) {
     const where = s.mode === 'storage' ? 'Supabase Storage' : 'Supabase';
     text.textContent = `Connected to ${where}. Posts, friends and chats survive an update.${saved}`;
@@ -2697,6 +2707,24 @@ function renderStorageStatus() {
   const hint = s.hint ? ` ${s.hint}` : '';
   text.textContent = `${reason} New posts, friends and chats will be erased on the next update.${hint}`;
   if (pill) pill.textContent = 'At risk';
+}
+
+// Re-read the save status every few seconds, so the Settings row moves while
+// you use the site instead of only after a reload.
+async function refreshStorageStatus() {
+  try {
+    const res = await fetch('/api/state-status', { cache: 'no-store' });
+    const data = await res.json().catch(() => ({}));
+    if (data.state) state.config.storage = data.state;
+  } catch { return; }
+  renderStorageStatus();
+}
+
+function startStorageWatch() {
+  setInterval(refreshStorageStatus, 5000);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) refreshStorageStatus();
+  });
 }
 
 wireUI();
@@ -2711,6 +2739,7 @@ wireUI();
     state.config.storage = data.state || null;
   } catch { /* offline */ }
   renderStorageStatus();
+  startStorageWatch();
   if (state.config.storage && !state.config.storage.ready && !/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) {
     toast('Cloud storage is not connected — new posts, friends and chats will be lost on the next update. Open Profile → Settings for the fix.', 'bad');
   }

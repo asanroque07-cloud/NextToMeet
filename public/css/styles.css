@@ -85,6 +85,11 @@ input, select, textarea { font: inherit; color: inherit; }
 }
 .btn:hover { filter: brightness(1.08); }
 .btn:active { transform: scale(0.985); }
+.btn.primary:hover { filter: brightness(1.06); box-shadow: 0 16px 34px -12px rgba(255, 79, 125, 0.75); }
+:where(.btn, .icon-btn, .ctl, .tab, .theme-btn, .req-btn, .msg-menu, .linkish):focus-visible {
+  outline: 2px solid rgba(255, 122, 158, 0.9);
+  outline-offset: 2px;
+}
 .btn.primary {
   background: linear-gradient(115deg, #ff4f7d, #ff7a6b 58%, #ffb066 125%);
   color: #fff;
@@ -209,7 +214,16 @@ input, select, textarea { font: inherit; color: inherit; }
 
 /* ---------------------------------------------------------------- shell */
 
-.shell { min-height: 100%; display: flex; flex-direction: column; }
+/* The app fills the window and scrolls inside its own views. Without this the
+   chat column stretched the page every time a long message arrived. */
+.shell {
+  height: 100vh;
+  height: 100dvh;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
 
 .topbar {
   display: flex;
@@ -256,9 +270,11 @@ input, select, textarea { font: inherit; color: inherit; }
 .me-chip .name { font-size: 0.84rem; font-weight: 600; }
 .me-chip .age { color: var(--muted); font-size: 0.74rem; }
 
-.main { flex: 1; display: flex; padding: clamp(0.8rem, 2.4vw, 1.8rem); min-height: 0; }
-.view { flex: 1; display: flex; min-height: 0; }
+.main { flex: 1; display: flex; padding: clamp(0.8rem, 2.4vw, 1.8rem); min-height: 0; overflow: hidden; }
+.view { flex: 1; display: flex; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
 .view[hidden] { display: none; }
+/* Meet and Chats keep a fixed frame; only their inner lists scroll. */
+#view-meet, #view-chats { overflow: hidden; }
 
 /* ----------------------------------------------------------------- meet */
 
@@ -570,13 +586,16 @@ input, select, textarea { font: inherit; color: inherit; }
   flex: 0 0 auto;
   transition: background 0.15s ease;
 }
-.icon-btn:hover { background: rgba(255, 214, 226, 0.12); }
-.icon-btn svg { width: 18px; height: 18px; }
+.icon-btn:hover { background: rgba(255, 214, 226, 0.12); border-color: var(--line-strong); color: #fff; }
+.icon-btn:active { transform: scale(0.94); }
+.icon-btn svg { width: 18px; height: 18px; display: block; }
 .icon-btn.back { font-size: 1.4rem; line-height: 1; display: none; }
 
 .messages {
-  flex: 1;
+  flex: 1 1 0;
+  min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 1rem 1.05rem;
   display: flex;
   flex-direction: column;
@@ -893,6 +912,8 @@ input, select, textarea { font: inherit; color: inherit; }
 /* ------------------------------------------------------------ tab bar */
 
 .tabbar { display: none; }
+.tabbar .ico { display: grid; place-items: center; line-height: 1; }
+.tabbar .ico svg { width: 21px; height: 21px; display: block; }
 
 /* ---------------------------------------------------------- responsive */
 
@@ -933,7 +954,8 @@ input, select, textarea { font: inherit; color: inherit; }
     backdrop-filter: blur(14px);
   }
   .tabbar .tab { flex: 1; flex-direction: column; gap: 0.12rem; font-size: 0.68rem; padding: 0.45rem 0.2rem; }
-  .tabbar .ico { font-size: 1.05rem; line-height: 1; }
+  .tabbar .ico { font-size: 1.05rem; line-height: 1; display: grid; place-items: center; }
+  .tabbar .ico svg { width: 21px; height: 21px; display: block; }
   .tabbar .tab.is-active { background: transparent; border-color: transparent; color: #fff; }
   .tabbar .tab.is-active .ico { color: #ff8fae; }
   .tab-count { position: absolute; top: 2px; right: 22%; }
@@ -981,6 +1003,8 @@ html[data-theme="light"] .theme-btn .icon-sun { display: block; }
 .setting-text { display: grid; gap: 0.15rem; flex: 1; min-width: 180px; }
 .setting-text span { color: var(--muted); font-size: 0.82rem; }
 .setting-row .theme-btn { margin-left: auto; }
+#cloudStatus.is-live { color: #7fe4c0; }
+html[data-theme="light"] #cloudStatus.is-live { color: #1d8a63; }
 
 input[type="date"] { color-scheme: dark; }
 

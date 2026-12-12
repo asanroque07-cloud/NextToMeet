@@ -1611,6 +1611,30 @@ app.post('/api/posts/:id/comments', (req, res) => {
   res.json({ post: serializePost(post, me.id) });
 });
 
+// One shape for the persistence status, so the Settings row can poll it.
+function stateSnapshot() {
+  return {
+    mode: stateStatus.mode,
+    ready: stateStatus.ready,
+    degraded: stateStatus.degraded,
+    loadedAt: stateStatus.loadedAt,
+    lastSavedAt: stateStatus.lastSavedAt,
+    loadError: stateStatus.loadError,
+    lastError: stateStatus.lastError,
+    hint: stateStatus.ready
+      ? ''
+      : supabaseConfigured()
+        ? 'Run supabase/schema.sql in the Supabase SQL editor, then restart the app.'
+        : 'Add SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY to this service on Render, then restart it.',
+  };
+}
+
+// Cheap on purpose: the client reads it every few seconds while the app is open.
+app.get('/api/state-status', (_req, res) => {
+  res.set('Cache-Control', 'no-store');
+  res.json({ state: stateSnapshot() });
+});
+
 app.get('/api/config', async (_req, res) => {
   // Token state, the From address actually used, the last sends and any bounce
   // notifications found in the sending inbox.
@@ -1623,20 +1647,7 @@ app.get('/api/config', async (_req, res) => {
     supabase: supabaseConfigured(),
     supabaseKeyRole: SUPABASE_KEY_ROLE,
     supabaseProbe: await supaProbe(),
-    state: {
-      mode: stateStatus.mode,
-      ready: stateStatus.ready,
-      degraded: stateStatus.degraded,
-      loadedAt: stateStatus.loadedAt,
-      lastSavedAt: stateStatus.lastSavedAt,
-      loadError: stateStatus.loadError,
-      lastError: stateStatus.lastError,
-      hint: stateStatus.ready
-        ? ''
-        : supabaseConfigured()
-          ? 'Run supabase/schema.sql in the Supabase SQL editor, then restart the app.'
-          : 'Add SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY to this service on Render, then restart it.',
-    },
+    state: stateSnapshot(),
   });
 });
 
