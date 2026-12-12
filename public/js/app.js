@@ -125,14 +125,20 @@ function initials(name) {
   return parts.map((p) => p[0]).join('').toUpperCase() || '?';
 }
 
+function avatarPhoto(user) {
+  const url = String(user?.avatar || '').trim();
+  return url ? `<img src="${esc(url)}" alt="" loading="lazy">` : '';
+}
+
 function avatarHTML(user, size = '') {
-  return `<span class="av ${size}" style="--h:${Number(user.hue) || 260}">${esc(initials(user.nickname))}</span>`;
+  const photo = avatarPhoto(user);
+  return `<span class="av ${size}" style="--h:${Number(user.hue) || 260}">${photo || esc(initials(user.nickname))}</span>`;
 }
 
 function paintAvatar(el, user) {
   if (!el || !user) return;
   el.style.setProperty('--h', Number(user.hue) || 260);
-  el.textContent = initials(user.nickname);
+  el.innerHTML = avatarPhoto(user) || esc(initials(user.nickname));
 }
 
 let toastTimer = null;
@@ -1362,6 +1368,19 @@ function postMediaHTML(media) {
   </a>`;
 }
 
+// The post box stays a single line until someone taps it. Then the file
+// buttons, the privacy choice and the Post button appear.
+function setPostOpen(open) {
+  const form = $('#postForm');
+  if (!form) return;
+  const next = Boolean(open);
+  if (next === !form.classList.contains('is-collapsed')) return;
+  form.classList.toggle('is-collapsed', !next);
+  const more = $('#postMore');
+  if (more) more.hidden = !next;
+  if (next) $('#postInput')?.focus();
+}
+
 function renderPostDraft() {
   const box = $('#postAttachPreview');
   if (!box) return;
@@ -2383,6 +2402,8 @@ function wireUI() {
   $('#postInput').addEventListener('input', () => {
     $('#postCount').textContent = `${$('#postInput').value.length} / 1000`;
   });
+  $('#postForm').addEventListener('click', () => setPostOpen(true));
+  $('#postInput').addEventListener('focus', () => setPostOpen(true));
   $('#postImageBtn').addEventListener('click', () => $('#postFileImage').click());
   $('#postVideoBtn').addEventListener('click', () => $('#postFileVideo').click());
   $('#postFileBtn').addEventListener('click', () => $('#postFileAny').click());
@@ -2390,7 +2411,10 @@ function wireUI() {
     $(sel).addEventListener('change', (e) => {
       const file = e.target.files?.[0];
       e.target.value = '';
-      if (file) setPostDraft(file);
+      if (file) {
+        setPostDraft(file);
+        setPostOpen(true);
+      }
     });
   }
   $('#postAttachPreview').addEventListener('click', (e) => {
@@ -2418,6 +2442,7 @@ function wireUI() {
       input.value = '';
       $('#postCount').textContent = '0 / 1000';
       clearPostDraft();
+      setPostOpen(false);
       state.posts.unshift(data.post);
       renderFeed();
       toast(data.post.visibility === 'public'
@@ -2641,6 +2666,34 @@ function wireUI() {
       toast('Uploading video…');
       const data = await uploadFile(file);
       sendChat({ kind: 'video', url: data.url, mime: data.mime });
+    } catch (err) {
+      toast(err.message, 'bad');
+    }
+  });
+
+  $('#avatarBtn').addEventListener('click', () => $('#avatarFile').click());
+  $('#avatarFile').addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!/^image\//.test(file.type || '')) return toast('Pick a photo: PNG, JPG, WebP or GIF.', 'bad');
+    try {
+      toast('Uploading your photo…');
+      const up = await uploadFile(file);
+      const res = await fetch('/api/profile', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` },
+        body: JSON.stringify({ avatar: up.url }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Could not save your photo.');
+      state.user = { ...state.user, ...data.user };
+      renderProfile();
+      renderMeChip();
+      renderMeet();
+      renderConversations();
+      renderFeed();
+      toast('Profile photo updated.');
     } catch (err) {
       toast(err.message, 'bad');
     }

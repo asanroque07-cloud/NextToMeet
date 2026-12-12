@@ -59,6 +59,9 @@ const emptyDb = {
   posts: [],
   emailAccounts: {},
   emailLinks: {},
+  // Profile photos live in the cloud store next to the rest of the app data,
+  // keyed by user id, so no extra Supabase column is needed.
+  avatars: {},
 };
 let db = { ...emptyDb };
 try {
@@ -68,7 +71,7 @@ try {
 }
 
 function normalizeDb() {
-  for (const key of ['users', 'tokens', 'conversations', 'emailAccounts', 'emailLinks']) {
+  for (const key of ['users', 'tokens', 'conversations', 'emailAccounts', 'emailLinks', 'avatars']) {
     if (!db[key] || typeof db[key] !== 'object') db[key] = {};
   }
   for (const key of ['messages', 'reports', 'friendships', 'friendRequests', 'posts']) {
@@ -660,6 +663,10 @@ async function deleteCode(email) {
   persist();
 }
 
+function avatarFor(userId) {
+  return (db.avatars && db.avatars[userId]) || '';
+}
+
 function publicUser(u) {
   if (!u) return null;
   return {
@@ -668,6 +675,7 @@ function publicUser(u) {
     about: u.about || '',
     age: u.age,
     hue: u.hue,
+    avatar: avatarFor(u.id),
     joinedAt: u.createdAt,
     email: u.email || '',
   };
@@ -682,6 +690,7 @@ function briefUser(u) {
     about: u.about || '',
     age: u.age,
     hue: u.hue,
+    avatar: avatarFor(u.id),
     joinedAt: u.createdAt,
   };
 }
@@ -1422,8 +1431,18 @@ app.patch('/api/profile', async (req, res) => {
   if (nickname.length < 2 || nickname.length > 24) {
     return res.status(400).json({ error: 'Nickname must be 2–24 characters.' });
   }
+  let avatar = avatarFor(user.id);
+  if (typeof req.body?.avatar === 'string') {
+    avatar = req.body.avatar.trim();
+    // Only files this server uploaded, or an empty value to go back to initials.
+    if (avatar && !/^\/uploads\/[a-f0-9]{24}\.[a-z0-9]{2,5}$/.test(avatar)) {
+      return res.status(400).json({ error: 'That photo link is not valid.' });
+    }
+  }
   user.nickname = nickname;
   user.about = about;
+  if (avatar) db.avatars[user.id] = avatar;
+  else delete db.avatars[user.id];
   await saveUser(user);
   res.json({ user: publicUser(user) });
 });

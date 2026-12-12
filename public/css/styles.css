@@ -126,6 +126,7 @@ input, select, textarea { font: inherit; color: inherit; }
 .av {
   display: inline-grid;
   place-items: center;
+  overflow: hidden;
   width: 42px;
   height: 42px;
   flex: 0 0 auto;
@@ -138,6 +139,7 @@ input, select, textarea { font: inherit; color: inherit; }
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.16);
   user-select: none;
 }
+.av img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .av.lg { width: 56px; height: 56px; font-size: 1rem; }
 .av.xl { width: 92px; height: 92px; font-size: 1.5rem; }
 .av.xxl { width: 118px; height: 118px; font-size: 1.9rem; }
@@ -572,7 +574,7 @@ input, select, textarea { font: inherit; color: inherit; }
 }
 .thread-head .av { width: 38px; height: 38px; font-size: 0.74rem; }
 .thread-who { display: grid; flex: 1; min-width: 0; line-height: 1.25; }
-.thread-who strong { font-size: 0.92rem; }
+.thread-who strong { font-size: 0.92rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .status { font-size: 0.72rem; color: var(--muted); }
 .status.online { color: #7fe4c0; }
 .icon-btn {
@@ -610,6 +612,7 @@ input, select, textarea { font: inherit; color: inherit; }
   border-radius: 16px;
   font-size: 0.9rem;
   word-break: break-word;
+  overflow-wrap: anywhere;
   white-space: pre-wrap;
   background: var(--panel-3);
   border: 1px solid var(--line);
@@ -720,6 +723,25 @@ input, select, textarea { font: inherit; color: inherit; }
   letter-spacing: 0.08em;
 }
 .or::before, .or::after { content: ''; height: 1px; background: var(--line); flex: 1; }
+.avatar-edit { position: relative; flex: none; }
+.avatar-edit-btn {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 36px;
+  height: 36px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  border: 2px solid var(--panel);
+  background: var(--accent);
+  color: #fff;
+  cursor: pointer;
+  box-shadow: 0 4px 14px -4px rgba(0, 0, 0, 0.5);
+}
+.avatar-edit-btn:hover { filter: brightness(1.08); }
+.avatar-edit-btn:active { transform: scale(0.94); }
+.avatar-edit-btn svg { width: 18px; height: 18px; }
 .profile-top { display: flex; align-items: center; gap: 1.1rem; }
 .profile-top h1 { font-size: 1.5rem; }
 .row { display: flex; align-items: center; gap: 0.5rem; }
@@ -961,6 +983,12 @@ input, select, textarea { font: inherit; color: inherit; }
   .tab-count { position: absolute; top: 2px; right: 22%; }
   .messages { padding: 0.8rem; }
   .msg { max-width: 86%; }
+  /* Four action buttons and a name in one row get tight on a phone. */
+  .thread-head { gap: 0.45rem; padding: 0.6rem 0.65rem; }
+  .thread-head .av { width: 34px; height: 34px; font-size: 0.7rem; }
+  .thread-head .icon-btn { width: 34px; height: 34px; border-radius: 10px; }
+  .thread-head .icon-btn svg { width: 16px; height: 16px; }
+  .feed-compose.is-collapsed { padding: 0.75rem 0.85rem; }
   .gate-card { padding: 1.6rem 1.2rem 1.2rem; }
   .toast { bottom: 5.2rem; }
 }
@@ -1586,6 +1614,19 @@ body.cinema-lock { overflow: hidden; }
   font-size: 0.92rem;
 }
 .feed-compose textarea:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* Collapsed: one line, no heading and no buttons. Tap it to open the rest. */
+.feed-compose.is-collapsed { gap: 0.55rem; padding: 1rem 1.1rem; cursor: text; }
+.feed-compose.is-collapsed .post-head-text { display: none; }
+.feed-compose.is-collapsed textarea {
+  min-height: 0;
+  height: 42px;
+  resize: none;
+  border-radius: 999px;
+  padding: 0.6rem 1rem;
+  overflow: hidden;
+}
+.post-more { display: grid; gap: 0.85rem; }
+.post-more[hidden] { display: none; }
 .post-tools { display: flex; align-items: center; justify-content: space-between; gap: 0.6rem; flex-wrap: wrap; }
 .post-tools-left { display: flex; gap: 0.4rem; flex-wrap: wrap; }
 .post-visibility { display: flex; align-items: center; gap: 0.45rem; font-size: 0.78rem; color: var(--muted); }
@@ -1695,7 +1736,7 @@ a.post-media img {
 .post-author > span { display: grid; line-height: 1.25; }
 .post-author strong { font-size: 0.9rem; }
 .post-author small { color: var(--muted); font-size: 0.74rem; }
-.post-text { white-space: pre-wrap; word-break: break-word; font-size: 0.94rem; line-height: 1.5; }
+.post-text { white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; font-size: 0.94rem; line-height: 1.5; }
 .post-actions { display: flex; align-items: center; gap: 0.5rem; }
 .post-btn {
   border: 1px solid var(--line);

@@ -383,33 +383,37 @@
     <!-- ----------------------------- FEED ------------------------------ -->
     <section class="view" id="view-feed" hidden>
       <div class="feed">
-        <form class="profile-card feed-compose" id="postForm">
-          <h2>Share something</h2>
-          <p class="hint">Post text, a photo, a video or any file — then choose who gets to see it.</p>
-          <textarea id="postInput" rows="3" maxlength="1000" placeholder="What's on your mind?"></textarea>
+        <form class="profile-card feed-compose is-collapsed" id="postForm">
+          <div class="post-head-text">
+            <h2>Share something</h2>
+            <p class="hint">Post text, a photo, a video or any file — then choose who gets to see it.</p>
+          </div>
+          <textarea id="postInput" rows="1" maxlength="1000" placeholder="Share something…"></textarea>
           <div class="post-attach" id="postAttachPreview" hidden></div>
-          <div class="post-tools">
-            <div class="post-tools-left">
-              <button class="btn ghost sm" type="button" id="postImageBtn">Photo</button>
-              <button class="btn ghost sm" type="button" id="postVideoBtn">Video</button>
-              <button class="btn ghost sm" type="button" id="postFileBtn">File</button>
+          <div class="post-more" id="postMore" hidden>
+            <div class="post-tools">
+              <div class="post-tools-left">
+                <button class="btn ghost sm" type="button" id="postImageBtn">Photo</button>
+                <button class="btn ghost sm" type="button" id="postVideoBtn">Video</button>
+                <button class="btn ghost sm" type="button" id="postFileBtn">File</button>
+              </div>
+              <label class="post-visibility">
+                <span>Who can see</span>
+                <select id="postVisibility">
+                  <option value="public">Everyone</option>
+                  <option value="friends">Friends only</option>
+                  <option value="private">Only me</option>
+                </select>
+              </label>
             </div>
-            <label class="post-visibility">
-              <span>Who can see</span>
-              <select id="postVisibility">
-                <option value="public">Everyone</option>
-                <option value="friends">Friends only</option>
-                <option value="private">Only me</option>
-              </select>
-            </label>
+            <div class="row between">
+              <span class="fine" id="postCount">0 / 1000</span>
+              <button class="btn primary sm" type="submit" id="postBtn">Post</button>
+            </div>
           </div>
           <input type="file" id="postFileImage" accept="image/png,image/jpeg,image/webp,image/gif,image/avif" hidden>
           <input type="file" id="postFileVideo" accept="video/mp4,video/webm,video/quicktime,video/ogg" hidden>
           <input type="file" id="postFileAny" hidden>
-          <div class="row between">
-            <span class="fine" id="postCount">0 / 1000</span>
-            <button class="btn primary sm" type="submit" id="postBtn">Post</button>
-          </div>
         </form>
         <div class="feed-list" id="postList"></div>
       </div>
@@ -420,7 +424,13 @@
       <div class="profile">
         <div class="profile-card">
           <div class="profile-top">
-            <span class="av xxl" id="profileAvatar"></span>
+            <div class="avatar-edit">
+              <span class="av xxl" id="profileAvatar"></span>
+              <button class="avatar-edit-btn" id="avatarBtn" type="button" title="Change profile photo" aria-label="Change profile photo">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 8.5h2.6l1.4-2h8l1.4 2H20a1.5 1.5 0 0 1 1.5 1.5v8A1.5 1.5 0 0 1 20 19.5H4A1.5 1.5 0 0 1 2.5 18v-8A1.5 1.5 0 0 1 4 8.5Z"/><circle cx="12" cy="13.5" r="3.4"/></svg>
+              </button>
+              <input type="file" id="avatarFile" accept="image/png,image/jpeg,image/webp,image/gif,image/avif" hidden>
+            </div>
             <div>
               <h1 id="profileName">—</h1>
               <div class="row gap">
